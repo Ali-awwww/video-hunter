@@ -130,14 +130,34 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** آخر سبب مفهوم لفشل تجهيز المحرك، لعرضه على المستخدم بدل رسالة عامة. */
+@Volatile
+var lastEngineInitError: String? = null
+    private set
+
+/** يصنّف فشل تهيئة المحرك إلى سبب واضح للمستخدم دون تفاصيل تقنية مرعبة. */
+fun classifyEngineInitError(error: Throwable): String = when {
+    error is UnsatisfiedLinkError || error.cause is UnsatisfiedLinkError ->
+        "تعذّر تحميل مكتبات محرك التنزيل الأصلية على هذا الهاتف. أعد تثبيت التطبيق من المعرض ثم حاول مجددًا."
+    error is java.io.IOException || error.cause is java.io.IOException ->
+        "تعذّر تجهيز محرك التنزيل، وقد تكون مساحة التخزين غير كافية. حرّر مساحة على الهاتف ثم حاول مجددًا."
+    else ->
+        "تعذّر تجهيز محرك التنزيل على هذا الهاتف. أعد تشغيل التطبيق وحاول مجددًا."
+}
+
 /** Idempotent: YoutubeDL.init is synchronized; safe to call before every download. */
 fun initEngine(context: Context): Boolean = runCatching {
     YoutubeDL.getInstance().init(context)
     FFmpeg.getInstance().init(context)
     val v = YoutubeDL.getInstance().version(context)
     android.util.Log.i("VideoHunter", "yt-dlp version: $v")
+    lastEngineInitError = null
     true
-}.onFailure { android.util.Log.e("VideoHunter", "init failed", it) }.getOrDefault(false)
+}.onFailure {
+    // السبب الحقيقي كاملًا في السجل الداخلي، وسبب مصنّف واضح للمستخدم.
+    android.util.Log.e("VideoHunter", "init failed", it)
+    lastEngineInitError = classifyEngineInitError(it)
+}.getOrDefault(false)
 
 @Composable
 fun VideoHunterApp(viewModel: DownloadViewModel) {
@@ -731,7 +751,7 @@ class DownloadController(
         var state = DownloadUiState(phase = Phase.PREPARING)
         onState(state)
         if (!engine.init()) {
-            onState(state.copy(phase = Phase.FAILED, message = "تعذّر تجهيز محرك التنزيل على هذا الهاتف. أعد تشغيل التطبيق وحاول مجددًا."))
+            onState(state.copy(phase = Phase.FAILED, message = lastEngineInitError ?: "تعذّر تجهيز محرك التنزيل على هذا الهاتف. أعد تشغيل التطبيق وحاول مجددًا."))
             return
         }
         if (cancelled) {
