@@ -25,4 +25,20 @@ class EngineInitErrorTest {
         val msg = classifyEngineInitError(IllegalStateException("boom"))
         assertTrue(msg.contains("تعذّر تجهيز محرك التنزيل"))
     }
+
+    @Test fun diagnosticDetailShowsExceptionChain() {
+        val msg = classifyEngineInitError(
+            RuntimeException("failed to initialize", IllegalAccessException("Entry is outside"))
+        )
+        assertTrue(msg.contains("تفصيل تقني"))
+        assertTrue(msg.contains("IllegalAccessException"))
+        assertTrue(msg.contains("Entry is outside"))
+    }
+
+    @Test fun deeplyWrappedIoFailureIsClassified() {
+        val msg = classifyEngineInitError(
+            RuntimeException("a", RuntimeException("b", IOException("disk full")))
+        )
+        assertTrue(msg.contains("مساحة التخزين"))
+    }
 }

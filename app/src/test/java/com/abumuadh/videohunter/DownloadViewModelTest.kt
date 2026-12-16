@@ -228,6 +228,63 @@ class DownloadViewModelTest {
         assertFalse("never reported DONE", states.any { it.phase == Phase.DONE })
     }
 
+    /**
+     * Regression (كونان المراجع): two fast taps on download launched two
+     * concurrent operations. The ViewModel checked state.busy, but
+     * PREPARING was only set inside the worker thread and the controller
+     * had no guard, so the second start replaced processId and reset
+     * cancelled; cancel then killed only the second process while the
+     * first kept running and saved. Now the controller claims an atomic
+     * guard and reports PREPARING synchronously before spawning the
+     * thread: a double start must run exactly one operation, cancel must
+     * reach that operation, and a new start after it ends must work.
+     */
+    @Test
+    fun doubleStartRunsExactlyOneOperation() {
+        val engine = BlockingEngine()
+        val states = ConcurrentLinkedQueue<DownloadUiState>()
+        val controller = DownloadController(
+            context = null,
+            engine = engine,
+            workDirProvider = { Files.createTempDirectory("vh-test").toFile() },
+            redirectChecker = { null },
+        ) { states.add(it) }
+
+        // Two starts back to back, before the worker can report anything:
+        // the first already reported busy synchronously, the second is
+        // rejected by the controller guard.
+        controller.start("https://www.youtube.com/watch?v=first")
+        assertEquals(
+            "busy reported synchronously, before the worker thread",
+            Phase.PREPARING, states.firstOrNull()?.phase,
+        )
+        controller.start("https://www.youtube.com/watch?v=second")
+
+        assertTrue(engine.fetchStarted.await(10, TimeUnit.SECONDS))
+        // Give a wrongly spawned second operation time to show itself.
+        Thread.sleep(300)
+        assertEquals("exactly one operation ran", 1, engine.fetchCount.get())
+
+        controller.cancel()
+        val deadline = System.currentTimeMillis() + 10_000
+        while (states.lastOrNull()?.phase != Phase.CANCELLED &&
+            System.currentTimeMillis() < deadline
+        ) Thread.sleep(20)
+        assertEquals(Phase.CANCELLED, states.lastOrNull()?.phase)
+        assertTrue("cancel reached the single operation", engine.cancelledId != null)
+        assertEquals("still exactly one operation", 1, engine.fetchCount.get())
+
+        // Guard released with the terminal state: a fresh start runs
+        // (BlockingEngine no longer blocks, produces no file -> FAILED).
+        controller.start("https://www.youtube.com/watch?v=third")
+        val deadline2 = System.currentTimeMillis() + 10_000
+        while (states.lastOrNull()?.phase != Phase.FAILED &&
+            System.currentTimeMillis() < deadline2
+        ) Thread.sleep(20)
+        assertEquals(Phase.FAILED, states.lastOrNull()?.phase)
+        assertEquals("new operation after terminal state", 2, engine.fetchCount.get())
+    }
+
     @Test
     fun copyWithCancelStopsMidCopy() {
         val input = ByteArrayInputStream(ByteArray(256 * 1024) { 2 })

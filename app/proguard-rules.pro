@@ -5,4 +5,9 @@
 # This is generated automatically by the Android Gradle plugin.
 -dontwarn java.beans.ConstructorProperties
 -dontwarn java.beans.Transient
--dontwarn org.w3c.dom.bootstrap.DOMImplementationRegistry
+-dontwarn org.w3c.dom.bootstrap.DOMImplementationRegistry# youtubedl-android يفكّ ملفات المحرك بـcommons-compress/io وقت التهيئة؛
+# إبقاؤهما كاملين يمنع NoClassDefFoundError صامتًا خلف رسالة عامة.
+-keep class org.apache.commons.compress.** { *; }
+-keep class org.apache.commons.io.** { *; }
+-dontwarn org.apache.commons.compress.**
+-dontwarn org.apache.commons.io.**

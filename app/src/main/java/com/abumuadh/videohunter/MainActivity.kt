@@ -64,6 +64,7 @@ import java.net.InetAddress
 import java.net.URI
 import java.net.URL
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 private val Emerald = Color(0xFF00C896)
@@ -135,14 +136,25 @@ class MainActivity : ComponentActivity() {
 var lastEngineInitError: String? = null
     private set
 
-/** يصنّف فشل تهيئة المحرك إلى سبب واضح للمستخدم دون تفاصيل تقنية مرعبة. */
-fun classifyEngineInitError(error: Throwable): String = when {
-    error is UnsatisfiedLinkError || error.cause is UnsatisfiedLinkError ->
-        "تعذّر تحميل مكتبات محرك التنزيل الأصلية على هذا الهاتف. أعد تثبيت التطبيق من المعرض ثم حاول مجددًا."
-    error is java.io.IOException || error.cause is java.io.IOException ->
-        "تعذّر تجهيز محرك التنزيل، وقد تكون مساحة التخزين غير كافية. حرّر مساحة على الهاتف ثم حاول مجددًا."
-    else ->
-        "تعذّر تجهيز محرك التنزيل على هذا الهاتف. أعد تشغيل التطبيق وحاول مجددًا."
+/**
+ * يصنّف فشل تهيئة المحرك إلى سبب واضح للمستخدم، مع سطر تشخيصي صغير
+ * (نوع الاستثناء ورسالته) حتى يظهر السبب الحقيقي من لقطة واحدة.
+ */
+fun classifyEngineInitError(error: Throwable): String {
+    val chain = generateSequence(error) { it.cause }.take(5).toList()
+    val main = when {
+        chain.any { it is UnsatisfiedLinkError } ->
+            "تعذّر تحميل مكتبات محرك التنزيل الأصلية على هذا الهاتف. أعد تثبيت التطبيق من المعرض ثم حاول مجددًا."
+        chain.any { it is java.io.IOException } ->
+            "تعذّر تجهيز محرك التنزيل، وقد تكون مساحة التخزين غير كافية. حرّر مساحة على الهاتف ثم حاول مجددًا."
+        else ->
+            "تعذّر تجهيز محرك التنزيل على هذا الهاتف. أعد تشغيل التطبيق وحاول مجددًا."
+    }
+    val detail = chain.joinToString(" ← ") {
+        val msg = it.message?.take(120)?.replace('\n', ' ')
+        if (msg.isNullOrBlank()) it.javaClass.simpleName else "${it.javaClass.simpleName}: $msg"
+    }
+    return "$main\nتفصيل تقني: $detail"
 }
 
 /** Idempotent: YoutubeDL.init is synchronized; safe to call before every download. */
@@ -732,57 +744,82 @@ class DownloadController(
     private val redirectChecker: (String) -> String? = { checkRedirectChain(it) },
     private val onState: (DownloadUiState) -> Unit,
 ) {
-    @Volatile private var processId: String? = null
+    /**
+     * Id of the operation currently running, null when idle. This is the
+     * atomic guard against double starts: [start] claims it with
+     * compareAndSet before doing anything else, so a second tap (or any
+     * second caller) while an operation runs is rejected outright instead
+     * of replacing the process id and resetting [cancelled] under the
+     * first operation, which used to leave it running and saving after
+     * cancel killed only the second process.
+     */
+    private val activeProcessId = AtomicReference<String?>(null)
     @Volatile private var cancelled = false
 
     fun cancel() {
         cancelled = true
-        processId?.let { engine.cancel(it) }
+        activeProcessId.get()?.let { engine.cancel(it) }
     }
 
     fun start(url: String) {
-        cancelled = false
         val id = UUID.randomUUID().toString()
-        processId = id
-        thread(name = "download") { runDownload(url, id) }
+        if (!activeProcessId.compareAndSet(null, id)) return
+        cancelled = false
+        // Busy state synchronously, before the worker thread exists, so
+        // the UI disables download at once and a fast second tap already
+        // sees busy instead of racing the thread's first state update.
+        onState(DownloadUiState(phase = Phase.PREPARING))
+        thread(name = "download") {
+            try {
+                runDownload(url, id)
+            } finally {
+                // Release only our own claim: a terminal state already
+                // released it (see emit in runDownload) and a new
+                // operation may own the guard by now.
+                activeProcessId.compareAndSet(id, null)
+            }
+        }
     }
 
     private fun runDownload(url: String, id: String) {
         var state = DownloadUiState(phase = Phase.PREPARING)
-        onState(state)
+        fun emit(newState: DownloadUiState) {
+            if (!newState.busy) activeProcessId.compareAndSet(id, null)
+            onState(newState)
+        }
         if (!engine.init()) {
-            onState(state.copy(phase = Phase.FAILED, message = lastEngineInitError ?: "تعذّر تجهيز محرك التنزيل على هذا الهاتف. أعد تشغيل التطبيق وحاول مجددًا."))
+            emit(state.copy(phase = Phase.FAILED, message = lastEngineInitError ?: "تعذّر تجهيز محرك التنزيل على هذا الهاتف. أعد تشغيل التطبيق وحاول مجددًا."))
             return
         }
         if (cancelled) {
-            onState(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
+            emit(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
             return
         }
         // 0) Re-validate here (not only in the UI) and check where the URL
         //    redirects before yt-dlp follows it into the local network.
         val urlError = validateUrl(url) ?: runCatching { redirectChecker(url) }.getOrNull()
         if (urlError != null) {
-            onState(state.copy(phase = Phase.FAILED, message = urlError))
+            emit(state.copy(phase = Phase.FAILED, message = urlError))
             return
         }
         if (cancelled) {
-            onState(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
+            emit(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
             return
         }
         // 1) Info (best effort: some sites fail info but still download).
         //    Cancellable: same process id + socket timeout as the download.
         state = state.copy(phase = Phase.FETCHING_INFO)
-        onState(state)
+        emit(state)
         runCatching { engine.fetchInfo(url, id) }
             .onSuccess { meta ->
                 if (meta != null) {
                     state = state.copy(title = meta.title, platform = meta.platform, durationSec = meta.durationSec)
-                    onState(state)
+                    emit(state)
                 }
             }
             .onFailure { android.util.Log.w("VideoHunter", "fetchInfo failed, continuing", it) }
         if (cancelled) {
-            onState(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
+            emit(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
             return
         }
 
@@ -791,7 +828,7 @@ class DownloadController(
             ?: File(context!!.cacheDir, "downloads/$id")).apply { mkdirs() }
         try {
             state = state.copy(phase = Phase.DOWNLOADING, progress = 0f)
-            onState(state)
+            emit(state)
             engine.download(url, id, workDir) { progress, etaSeconds, speed ->
                 state = state.copy(
                     phase = Phase.DOWNLOADING,
@@ -799,31 +836,31 @@ class DownloadController(
                     etaSec = etaSeconds,
                     speed = speed ?: state.speed,
                 )
-                onState(state)
+                emit(state)
             }
             if (cancelled) {
-                onState(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
+                emit(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
                 return
             }
             val file = workDir.listFiles()
                 ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
                 ?.maxByOrNull { it.length() }
             if (file == null || file.length() == 0L) {
-                onState(state.copy(phase = Phase.FAILED, message = "انتهى التنزيل دون ملف. قد يكون الرابط غير مدعوم أو المحتوى محميًا."))
+                emit(state.copy(phase = Phase.FAILED, message = "انتهى التنزيل دون ملف. قد يكون الرابط غير مدعوم أو المحتوى محميًا."))
                 return
             }
             state = state.copy(phase = Phase.SAVING, progress = 1f)
-            onState(state)
+            emit(state)
             // Cancel stays live during SAVING: the copy checks it per chunk,
             // and a cancel landing after publishing deletes the published
             // copy instead of reporting success.
             val saved = saver?.invoke(file) { cancelled } ?: saveToDownloads(file)
             if (cancelled) {
                 saved.delete()
-                onState(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
+                emit(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
                 return
             }
-            onState(
+            emit(
                 state.copy(
                     phase = Phase.DONE,
                     message = "تم التنزيل بنجاح ✅",
@@ -831,19 +868,18 @@ class DownloadController(
                 ),
             )
         } catch (e: SaveCancelledException) {
-            onState(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
+            emit(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
         } catch (e: YoutubeDL.CanceledException) {
-            onState(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
+            emit(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
         } catch (e: Exception) {
             android.util.Log.e("VideoHunter", "download failed", e)
             if (cancelled) {
-                onState(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
+                emit(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
             } else {
-                onState(state.copy(phase = Phase.FAILED, message = friendlyError(e)))
+                emit(state.copy(phase = Phase.FAILED, message = friendlyError(e)))
             }
         } finally {
             workDir.deleteRecursively()
-            if (processId == id) processId = null
         }
     }
 
