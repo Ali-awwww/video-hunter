@@ -63,8 +63,12 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.net.HttpURLConnection
 import java.net.IDN
 import java.net.InetAddress
@@ -498,6 +502,39 @@ private fun StatusCard(
 }
 
 
+/**
+ * Self-rescheduling poll loop with a clean stop: [start] is idempotent
+ * (re-entry never creates a second loop) and [stop] removes the pending
+ * tick so nothing runs after the owner is gone.
+ */
+internal class PlayerPollLoop(
+    private val post: (Runnable, Long) -> Unit,
+    private val remove: (Runnable) -> Unit,
+    private val intervalMs: Long = 500,
+    private val onTick: () -> Unit,
+) {
+    private var running = false
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!running) return
+            onTick()
+            if (running) post(this, intervalMs)
+        }
+    }
+
+    fun start() {
+        if (running) return
+        running = true
+        remove(tick)
+        post(tick, 0)
+    }
+
+    fun stop() {
+        running = false
+        remove(tick)
+    }
+}
+
 /** Light in-app player: play/pause, seek slider, fullscreen toggle, back. */
 @Composable
 private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
@@ -515,20 +552,26 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
                 ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
-    // Poll position while the player is open (no coroutines needed).
-    LaunchedEffect(videoView) {
+    // Poll position while the player is open. DisposableEffect removes the
+    // callbacks when the screen leaves composition (or the VideoView is
+    // replaced), so the loop never outlives the player or doubles on
+    // re-entry: PlayerPollLoop.start is idempotent and stop removes the
+    // pending tick.
+    DisposableEffect(videoView) {
         val handler = android.os.Handler(android.os.Looper.getMainLooper())
-        val tick = object : Runnable {
-            override fun run() {
-                videoView?.let {
-                    positionMs = it.currentPosition
-                    if (it.duration > 0) durationMs = it.duration
-                    isPlaying = it.isPlaying
-                }
-                handler.postDelayed(this, 500)
+        val loop = PlayerPollLoop(
+            post = { runnable, delayMs -> handler.postDelayed(runnable, delayMs) },
+            remove = { runnable -> handler.removeCallbacks(runnable) },
+            intervalMs = 500,
+        ) {
+            videoView?.let {
+                positionMs = it.currentPosition
+                if (it.duration > 0) durationMs = it.duration
+                isPlaying = it.isPlaying
             }
         }
-        handler.post(tick)
+        if (videoView != null) loop.start()
+        onDispose { loop.stop() }
     }
 
     Column(
@@ -1071,6 +1114,44 @@ internal fun copyWithCancel(
     if (isCancelled()) throw SaveCancelledException()
 }
 
+/**
+ * Fallback save into [dir] without ever destroying a previous download of
+ * the same name: copy to a unique temp file in the same directory first,
+ * then move it over the destination atomically. On cancel/failure only
+ * the temp file is deleted, so the previous file survives untouched.
+ */
+internal fun saveFallbackCopy(
+    source: File,
+    dir: File,
+    isCancelled: () -> Boolean,
+): File {
+    dir.mkdirs()
+    val dest = File(dir, source.name)
+    val temp = File.createTempFile(".${source.name}.", ".part", dir)
+    try {
+        temp.outputStream().use { out ->
+            source.inputStream().use { copyWithCancel(it, out, isCancelled) }
+        }
+        if (isCancelled()) throw SaveCancelledException()
+        try {
+            Files.move(
+                temp.toPath(),
+                dest.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        } catch (e: AtomicMoveNotSupportedException) {
+            if (!temp.renameTo(dest)) {
+                throw IOException("تعذّر نقل الملف المحفوظ إلى ${dest.name}")
+            }
+        }
+    } catch (e: Exception) {
+        runCatching { temp.delete() }
+        throw e
+    }
+    return dest
+}
+
 class DownloadController(
     private val context: Context?,
     private val engine: DownloadEngine = RealDownloadEngine(context!!),
@@ -1310,15 +1391,9 @@ class DownloadController(
             context!!.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context!!.filesDir,
             "صائد الفيديو",
         ).apply { mkdirs() }
-        val dest = File(dir, file.name)
-        try {
-            dest.outputStream().use { out ->
-                file.inputStream().use { copyWithCancel(it, out) { cancelled } }
-            }
-        } catch (e: Exception) {
-            runCatching { dest.delete() }
-            throw e
-        }
+        // Temp file + atomic move: a same-name previous download is only
+        // replaced after the new copy completes, never truncated up front.
+        val dest = saveFallbackCopy(file, dir) { cancelled }
         return SavedDownload("حُفظ في مجلد التطبيق: ${dest.absolutePath}", Uri.fromFile(dest).toString()) { dest.delete() }
     }
 

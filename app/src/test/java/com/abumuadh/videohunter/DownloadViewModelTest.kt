@@ -301,6 +301,51 @@ class DownloadViewModelTest {
     }
 
     @Test
+    fun fallbackSaveCancelPreservesPreviousSameNameFile() {
+        val dir = Files.createTempDirectory("fallback-cancel").toFile()
+        val srcDir = Files.createTempDirectory("fallback-src").toFile()
+        try {
+            val previous = File(dir, "video.mp4").apply { writeText("old-video") }
+            val source = File(srcDir, "video.mp4").apply {
+                writeBytes(ByteArray(256 * 1024) { 7 })
+            }
+            var checks = 0
+            try {
+                saveFallbackCopy(source, dir) { ++checks > 2 }
+                fail("expected SaveCancelledException")
+            } catch (e: SaveCancelledException) {
+                // expected
+            }
+            assertEquals("previous download survives cancel", "old-video", previous.readText())
+            assertEquals(
+                "no temp leftovers",
+                listOf("video.mp4"),
+                dir.list()?.sorted(),
+            )
+        } finally {
+            dir.deleteRecursively()
+            srcDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun fallbackSaveReplacesPreviousOnlyAfterCompleteCopy() {
+        val dir = Files.createTempDirectory("fallback-ok").toFile()
+        val srcDir = Files.createTempDirectory("fallback-src-ok").toFile()
+        try {
+            File(dir, "video.mp4").writeText("old-video")
+            val source = File(srcDir, "video.mp4").apply { writeText("new-video") }
+            val dest = saveFallbackCopy(source, dir) { false }
+            assertEquals("video.mp4", dest.name)
+            assertEquals("new-video", dest.readText())
+            assertEquals(listOf("video.mp4"), dir.list()?.sorted())
+        } finally {
+            dir.deleteRecursively()
+            srcDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun parseInfoJsonExtractsMeta() {
         val meta = parseInfoJson(
             """{"title":"Me at the zoo","extractor_key":"Youtube","duration":19}"""
