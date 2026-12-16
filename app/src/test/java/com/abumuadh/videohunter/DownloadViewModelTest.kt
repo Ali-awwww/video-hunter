@@ -44,7 +44,7 @@ class DownloadViewModelTest {
         }
 
         override fun download(
-            url: String, processId: String, workDir: File,
+            url: String, processId: String, workDir: File, formatSelector: String,
             onProgress: (Float, Long, String?) -> Unit,
         ) = Unit
 
@@ -175,7 +175,7 @@ class DownloadViewModelTest {
         override fun init(): Boolean = true
         override fun fetchInfo(url: String, processId: String): VideoMeta? = null
         override fun download(
-            url: String, processId: String, workDir: File,
+            url: String, processId: String, workDir: File, formatSelector: String,
             onProgress: (Float, Long, String?) -> Unit,
         ) {
             File(workDir, "video.mp4").writeBytes(ByteArray(1024) { 1 })
@@ -211,6 +211,7 @@ class DownloadViewModelTest {
             },
             workDirProvider = { Files.createTempDirectory("vh-test").toFile() },
             redirectChecker = { null },
+            qualityChooser = { it.first() },
         ) { states.add(it) }
 
         controller.start("https://www.youtube.com/watch?v=abc")
@@ -248,6 +249,7 @@ class DownloadViewModelTest {
             engine = engine,
             workDirProvider = { Files.createTempDirectory("vh-test").toFile() },
             redirectChecker = { null },
+            qualityChooser = { it.first() },
         ) { states.add(it) }
 
         // Two starts back to back, before the worker can report anything:

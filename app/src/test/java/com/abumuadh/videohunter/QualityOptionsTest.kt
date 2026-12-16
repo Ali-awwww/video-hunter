@@ -1,0 +1,55 @@
+package com.abumuadh.videohunter
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class QualityOptionsTest {
+
+    private val json = """
+        {"title":"T","extractor_key":"Youtube","duration":60,"formats":[
+          {"format_id":"140","vcodec":"none","acodec":"mp4a","filesize":3000000,"ext":"m4a"},
+          {"format_id":"136","height":720,"width":1280,"fps":30,"vcodec":"avc1","acodec":"none","filesize":20000000,"ext":"mp4"},
+          {"format_id":"247","height":720,"width":1280,"fps":30,"vcodec":"vp9","acodec":"none","filesize_approx":15000000,"ext":"webm"},
+          {"format_id":"137","height":1080,"width":1920,"fps":60,"vcodec":"avc1","acodec":"none","filesize":50000000,"ext":"mp4"},
+          {"format_id":"18","height":360,"width":640,"fps":30,"vcodec":"avc1","acodec":"mp4a","filesize":8000000,"ext":"mp4"}
+        ]}
+    """.trimIndent()
+
+    @Test
+    fun optionsGroupedByHeightDescendingWithSizes() {
+        val meta = parseInfoJson(json)
+        assertEquals(5, meta?.formats?.size)
+        val options = buildQualityOptions(meta)
+        assertEquals(
+            listOf("أفضل جودة تلقائيًا", "1080p", "720p", "360p", "صوت فقط"),
+            options.map { it.label },
+        )
+        // 1080p size includes the separate audio track (50MB + 3MB).
+        assertTrue(options[1].detail.contains("53 ميغابايت"))
+        assertTrue(options[1].detail.contains("60 إطار"))
+        assertEquals("bv*[height<=720]+ba/b[height<=720]/b", options[2].selector)
+        assertTrue(options.last().audioOnly)
+        assertEquals("ba/b", options.last().selector)
+    }
+
+    @Test
+    fun noFormatsStillOffersBestAndAudio() {
+        val options = buildQualityOptions(null)
+        assertEquals(listOf("أفضل جودة تلقائيًا", "صوت فقط"), options.map { it.label })
+        val empty = buildQualityOptions(VideoMeta("t", "p", 1, emptyList()))
+        assertEquals(2, empty.size)
+    }
+
+    @Test
+    fun downloadsSortedNewestFirstAndFiltered() {
+        val items = listOf(
+            DownloadedVideo("old.mp4", 100, 10, "u1"),
+            DownloadedVideo("new.mp4", 200, 30, "u2"),
+            DownloadedVideo("", 200, 40, "u3"),
+            DownloadedVideo("zero.mp4", 0, 50, "u4"),
+            DownloadedVideo("mid.mp4", 150, 20, "u5"),
+        )
+        assertEquals(listOf("new.mp4", "mid.mp4", "old.mp4"), sortDownloads(items).map { it.name })
+    }
+}

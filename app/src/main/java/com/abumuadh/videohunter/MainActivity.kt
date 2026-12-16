@@ -8,6 +8,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
+import android.content.pm.ActivityInfo
+import android.widget.VideoView
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -41,6 +43,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.material3.Slider
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -71,7 +78,7 @@ private val Emerald = Color(0xFF00C896)
 private val Background = Color(0xFF0E1116)
 private val Muted = Color(0xFF9AA4B2)
 
-enum class Phase { IDLE, PREPARING, FETCHING_INFO, DOWNLOADING, SAVING, DONE, FAILED, CANCELLED }
+enum class Phase { IDLE, PREPARING, FETCHING_INFO, CHOOSING_QUALITY, DOWNLOADING, SAVING, DONE, FAILED, CANCELLED }
 
 data class DownloadUiState(
     val phase: Phase = Phase.IDLE,
@@ -83,8 +90,10 @@ data class DownloadUiState(
     val speed: String? = null,
     val message: String? = null,
     val savedTo: String? = null,
+    val savedUri: String? = null,
+    val qualityOptions: List<QualityOption> = emptyList(),
 ) {
-    val busy: Boolean get() = phase in setOf(Phase.PREPARING, Phase.FETCHING_INFO, Phase.DOWNLOADING, Phase.SAVING)
+    val busy: Boolean get() = phase in setOf(Phase.PREPARING, Phase.FETCHING_INFO, Phase.CHOOSING_QUALITY, Phase.DOWNLOADING, Phase.SAVING)
 }
 
 class MainActivity : ComponentActivity() {
@@ -250,6 +259,8 @@ class DownloadViewModel : ViewModel() {
     fun dismissPendingSharedUrl() { pendingSharedUrl = null }
 
     fun cancel() = controller?.cancel() ?: Unit
+
+    fun chooseQuality(option: QualityOption) = controller?.chooseQuality(option) ?: Unit
 }
 
 @Composable
@@ -257,6 +268,18 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
     val context = LocalContext.current
     val url = viewModel.url
     val state = viewModel.state
+    var playing by remember { mutableStateOf<DownloadedVideo?>(null) }
+    var downloads by remember { mutableStateOf<List<DownloadedVideo>>(emptyList()) }
+    // Refresh the library on entry and after each completed download.
+    LaunchedEffect(state.phase) {
+        if (state.phase == Phase.DONE || state.phase == Phase.IDLE) {
+            downloads = queryDownloads(context)
+        }
+    }
+    playing?.let { video ->
+        PlayerScreen(video) { playing = null }
+        return
+    }
 
     Column(
         modifier = Modifier
@@ -339,7 +362,52 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
         }
         if (state.phase != Phase.IDLE) {
             Spacer(Modifier.height(20.dp))
-            StatusCard(state)
+            StatusCard(
+                state,
+                onChooseQuality = { viewModel.chooseQuality(it) },
+                onPlayNow = {
+                    state.savedUri?.let { uri ->
+                        playing = DownloadedVideo(state.title ?: "الفيديو المنزّل", 1, 0, uri)
+                    }
+                },
+            )
+        }
+        Spacer(Modifier.height(24.dp))
+        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+            Text("فيديوهاتي المنزّلة", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            OutlinedButton(
+                onClick = { downloads = queryDownloads(context) },
+                shape = RoundedCornerShape(12.dp),
+            ) { Text("تحديث") }
+        }
+        Spacer(Modifier.height(8.dp))
+        if (downloads.isEmpty()) {
+            Text("لا فيديوهات منزّلة بعد. نزّل أول فيديو وسيظهر هنا للتشغيل.", color = Muted, fontSize = 13.sp)
+        } else {
+            downloads.forEach { video ->
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF161C24)),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(video.name, color = Color.White, fontSize = 14.sp, maxLines = 2)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            listOfNotNull(formatSize(video.sizeBytes), "اضغط تشغيل للمشاهدة داخل التطبيق")
+                                .joinToString(" • "),
+                            color = Muted, fontSize = 12.sp,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Button(
+                            onClick = { playing = video },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Emerald, contentColor = Color(0xFF04241B)),
+                            modifier = Modifier.semantics { contentDescription = "تشغيل ${video.name}" },
+                        ) { Text("▶ تشغيل", fontWeight = FontWeight.Bold) }
+                    }
+                }
+            }
         }
         Spacer(Modifier.height(20.dp))
         Text("يُحفظ التنزيل في مجلد التنزيلات/صائد الفيديو على هاتفك.", color = Muted, fontSize = 13.sp)
@@ -347,7 +415,11 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
 }
 
 @Composable
-private fun StatusCard(state: DownloadUiState) {
+private fun StatusCard(
+    state: DownloadUiState,
+    onChooseQuality: (QualityOption) -> Unit = {},
+    onPlayNow: () -> Unit = {},
+) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -367,6 +439,24 @@ private fun StatusCard(state: DownloadUiState) {
                 Spacer(Modifier.height(8.dp))
             }
             when (state.phase) {
+                Phase.CHOOSING_QUALITY -> {
+                    Text("اختر جودة التنزيل:", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Spacer(Modifier.height(10.dp))
+                    state.qualityOptions.forEach { option ->
+                        OutlinedButton(
+                            onClick = { onChooseQuality(option) },
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                                .semantics { contentDescription = "جودة ${option.label}" },
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                Text(option.label, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                Text(option.detail, color = Muted, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    Text("زر الإلغاء في الأعلى يعود دون تنزيل.", color = Muted, fontSize = 12.sp)
+                }
                 Phase.PREPARING -> Text("جارٍ تجهيز محرك التنزيل…", color = Color.White)
                 Phase.FETCHING_INFO -> Text("جارٍ جلب معلومات الفيديو…", color = Color.White)
                 Phase.DOWNLOADING -> {
@@ -393,6 +483,118 @@ private fun StatusCard(state: DownloadUiState) {
                 Spacer(Modifier.height(6.dp))
                 Text(it, color = Muted, fontSize = 13.sp)
             }
+            if (state.phase == Phase.DONE && state.savedUri != null) {
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = onPlayNow,
+                    modifier = Modifier.fillMaxWidth().height(50.dp)
+                        .semantics { contentDescription = "شغّل الفيديو الآن" },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Emerald, contentColor = Color(0xFF04241B)),
+                ) { Text("▶ شغّل الآن", fontSize = 17.sp, fontWeight = FontWeight.Bold) }
+            }
+        }
+    }
+}
+
+
+/** Light in-app player: play/pause, seek slider, fullscreen toggle, back. */
+@Composable
+private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
+    val context = LocalContext.current
+    var videoView by remember { mutableStateOf<VideoView?>(null) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var positionMs by remember { mutableStateOf(0) }
+    var durationMs by remember { mutableStateOf(0) }
+    var fullscreen by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            videoView?.stopPlayback()
+            (context as? android.app.Activity)?.requestedOrientation =
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+    // Poll position while the player is open (no coroutines needed).
+    LaunchedEffect(videoView) {
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        val tick = object : Runnable {
+            override fun run() {
+                videoView?.let {
+                    positionMs = it.currentPosition
+                    if (it.duration > 0) durationMs = it.duration
+                    isPlaying = it.isPlaying
+                }
+                handler.postDelayed(this, 500)
+            }
+        }
+        handler.post(tick)
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize().background(Color.Black)
+            .padding(if (fullscreen) 0.dp else 16.dp),
+    ) {
+        if (!fullscreen) {
+            Text(video.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 2)
+            Spacer(Modifier.height(12.dp))
+        }
+        AndroidView(
+            factory = { ctx ->
+                VideoView(ctx).apply {
+                    setVideoURI(Uri.parse(video.uri))
+                    setOnPreparedListener { mp ->
+                        durationMs = mp.duration
+                        start()
+                        isPlaying = true
+                    }
+                    setOnCompletionListener { isPlaying = false }
+                    videoView = this
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+                .height(if (fullscreen) 320.dp else 240.dp)
+                .semantics { contentDescription = "مشغل الفيديو" },
+        )
+        Spacer(Modifier.height(12.dp))
+        Slider(
+            value = if (durationMs > 0) positionMs.toFloat() / durationMs else 0f,
+            onValueChange = { fraction ->
+                if (durationMs > 0) {
+                    val target = (fraction * durationMs).toInt()
+                    videoView?.seekTo(target)
+                    positionMs = target
+                }
+            },
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "شريط تقدم الفيديو" },
+        )
+        Text(
+            "${formatDuration((positionMs / 1000).toLong())} / ${formatDuration((durationMs / 1000).toLong())}",
+            color = Muted, fontSize = 13.sp,
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = {
+                    videoView?.let {
+                        if (it.isPlaying) { it.pause(); isPlaying = false }
+                        else { it.start(); isPlaying = true }
+                    }
+                },
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Emerald, contentColor = Color(0xFF04241B)),
+                modifier = Modifier.semantics { contentDescription = "تشغيل أو إيقاف" },
+            ) { Text(if (isPlaying) "⏸ إيقاف" else "▶ تشغيل", fontWeight = FontWeight.Bold) }
+            OutlinedButton(
+                onClick = {
+                    fullscreen = !fullscreen
+                    (context as? android.app.Activity)?.requestedOrientation =
+                        if (fullscreen) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                        else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                },
+                shape = RoundedCornerShape(14.dp),
+            ) { Text(if (fullscreen) "تصغير" else "ملء الشاشة") }
+            OutlinedButton(onClick = onBack, shape = RoundedCornerShape(14.dp)) { Text("عودة") }
         }
     }
 }
@@ -650,17 +852,152 @@ fun formatDuration(totalSec: Long): String {
     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
 }
 
-data class VideoMeta(val title: String?, val platform: String?, val durationSec: Int)
+data class FormatInfo(
+    val height: Int = 0,
+    val width: Int = 0,
+    val fps: Double = 0.0,
+    val sizeBytes: Long = 0,
+    val hasVideo: Boolean = false,
+    val hasAudio: Boolean = false,
+    val ext: String? = null,
+)
+
+data class VideoMeta(
+    val title: String?,
+    val platform: String?,
+    val durationSec: Int,
+    val formats: List<FormatInfo> = emptyList(),
+)
 
 /** Parses yt-dlp --dump-single-json output. Pure JVM so it is unit-testable. */
 fun parseInfoJson(json: String): VideoMeta? = runCatching {
-    val node = ObjectMapper().readTree(json.lineSequence().last { it.isNotBlank() })
+    val mapper = ObjectMapper()
+    val node = runCatching { mapper.readTree(json) }.getOrNull()
+        ?.takeIf { it.isObject }
+        ?: mapper.readTree(json.lineSequence().last { it.isNotBlank() })
+    val formats = node.path("formats").mapNotNull { f ->
+        val vcodec = f.path("vcodec").textValue()
+        val acodec = f.path("acodec").textValue()
+        FormatInfo(
+            height = f.path("height").asInt(0),
+            width = f.path("width").asInt(0),
+            fps = f.path("fps").asDouble(0.0),
+            sizeBytes = f.path("filesize").asLong(0).takeIf { it > 0 }
+                ?: f.path("filesize_approx").asLong(0),
+            hasVideo = !vcodec.isNullOrBlank() && vcodec != "none",
+            hasAudio = !acodec.isNullOrBlank() && acodec != "none",
+            ext = f.path("ext").textValue(),
+        )
+    }
     VideoMeta(
         title = node.path("title").textValue()?.ifBlank { node.path("fulltitle").textValue() },
         platform = node.path("extractor_key").textValue()?.ifBlank { node.path("extractor").textValue() },
         durationSec = node.path("duration").asInt(0),
+        formats = formats,
     )
 }.getOrNull()
+
+/** One row in the quality chooser; [selector] is the yt-dlp -f value. */
+data class QualityOption(
+    val label: String,
+    val detail: String,
+    val selector: String,
+    val audioOnly: Boolean = false,
+)
+
+fun formatSize(bytes: Long): String? = when {
+    bytes <= 0 -> null
+    bytes >= 1_000_000_000 -> "%.1f غيغابايت".format(bytes / 1e9)
+    bytes >= 1_000_000 -> "%.0f ميغابايت".format(bytes / 1e6)
+    bytes >= 1_000 -> "%.0f كيلوبايت".format(bytes / 1e3)
+    else -> "$bytes بايت"
+}
+
+/**
+ * Quality rows from the real formats: best-automatic first, then one row
+ * per distinct height (highest to lowest, size estimated including the
+ * audio track when the video format carries none), then audio-only.
+ * No formats (some platforms) still yields best + audio-only.
+ */
+fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
+    val formats = meta?.formats.orEmpty()
+    val bestAudioSize = formats.filter { !it.hasVideo && it.hasAudio }
+        .maxOfOrNull { it.sizeBytes } ?: 0
+    val options = mutableListOf(
+        QualityOption("أفضل جودة تلقائيًا", "أعلى جودة متاحة، ملف أكبر", "bv*+ba/b"),
+    )
+    formats.filter { it.hasVideo && it.height > 0 }
+        .groupBy { it.height }
+        .toSortedMap(compareByDescending { it })
+        .forEach { (height, group) ->
+            val best = group.maxWithOrNull(
+                compareBy({ it.fps }, { it.sizeBytes }),
+            ) ?: return@forEach
+            val size = best.sizeBytes + if (best.hasAudio) 0 else bestAudioSize
+            val detail = listOfNotNull(
+                if (best.width > 0) "${best.width}×$height" else null,
+                if (best.fps >= 50) "${best.fps.toInt()} إطار/ثانية" else null,
+                formatSize(size)?.let { "نحو $it" },
+            ).joinToString(" • ").ifBlank { "جودة ${height}p" }
+            options += QualityOption(
+                label = "${height}p",
+                detail = detail,
+                selector = "bv*[height<=$height]+ba/b[height<=$height]/b",
+            )
+        }
+    options += QualityOption(
+        label = "صوت فقط",
+        detail = formatSize(bestAudioSize)?.let { "نحو $it" } ?: "ملف صوتي خفيف",
+        selector = "ba/b",
+        audioOnly = true,
+    )
+    return options
+}
+
+/** A downloaded file shown in the library list. */
+data class DownloadedVideo(
+    val name: String,
+    val sizeBytes: Long,
+    val modifiedSec: Long,
+    val uri: String,
+)
+
+/** Newest first, videos and audio only, no empty rows. Pure for tests. */
+fun sortDownloads(items: List<DownloadedVideo>): List<DownloadedVideo> =
+    items.filter { it.name.isNotBlank() && it.sizeBytes > 0 }
+        .sortedByDescending { it.modifiedSec }
+
+/** Own downloads from MediaStore (no storage permission for own files). */
+fun queryDownloads(context: Context): List<DownloadedVideo> = runCatching {
+    val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+    val projection = arrayOf(
+        MediaStore.Downloads._ID,
+        MediaStore.Downloads.DISPLAY_NAME,
+        MediaStore.Downloads.SIZE,
+        MediaStore.Downloads.DATE_MODIFIED,
+        MediaStore.Downloads.RELATIVE_PATH,
+    )
+    val items = mutableListOf<DownloadedVideo>()
+    context.contentResolver.query(collection, projection, null, null, null)?.use { c ->
+        val idI = c.getColumnIndexOrThrow(MediaStore.Downloads._ID)
+        val nameI = c.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME)
+        val sizeI = c.getColumnIndexOrThrow(MediaStore.Downloads.SIZE)
+        val modI = c.getColumnIndexOrThrow(MediaStore.Downloads.DATE_MODIFIED)
+        val pathI = c.getColumnIndex(MediaStore.Downloads.RELATIVE_PATH)
+        while (c.moveToNext()) {
+            val path = if (pathI >= 0) c.getString(pathI) ?: "" else ""
+            if ("صائد الفيديو" !in path) continue
+            val uri = Uri.withAppendedPath(collection, c.getLong(idI).toString())
+            items += DownloadedVideo(
+                name = c.getString(nameI) ?: continue,
+                sizeBytes = c.getLong(sizeI),
+                modifiedSec = c.getLong(modI),
+                uri = uri.toString(),
+            )
+        }
+    }
+    sortDownloads(items)
+}.getOrDefault(emptyList())
 
 /**
  * Engine seam: every operation takes the process id so it can be killed.
@@ -671,7 +1008,7 @@ fun parseInfoJson(json: String): VideoMeta? = runCatching {
 interface DownloadEngine {
     fun init(): Boolean
     fun fetchInfo(url: String, processId: String): VideoMeta?
-    fun download(url: String, processId: String, workDir: File, onProgress: (Float, Long, String?) -> Unit)
+    fun download(url: String, processId: String, workDir: File, formatSelector: String, onProgress: (Float, Long, String?) -> Unit)
     fun cancel(processId: String)
 }
 
@@ -688,10 +1025,10 @@ class RealDownloadEngine(private val context: Context) : DownloadEngine {
         return parseInfoJson(response.out)
     }
 
-    override fun download(url: String, processId: String, workDir: File, onProgress: (Float, Long, String?) -> Unit) {
+    override fun download(url: String, processId: String, workDir: File, formatSelector: String, onProgress: (Float, Long, String?) -> Unit) {
         val request = YoutubeDLRequest(url)
             .addOption("--no-playlist")
-            .addOption("-f", "bv*+ba/b")
+            .addOption("-f", formatSelector)
             .addOption("--merge-output-format", "mp4")
             .addOption("--socket-timeout", "30")
             .addOption("--retries", "3")
@@ -711,7 +1048,7 @@ class RealDownloadEngine(private val context: Context) : DownloadEngine {
 class SaveCancelledException : Exception("save cancelled")
 
 /** A file published to Downloads; [delete] removes the published copy. */
-class SavedDownload(val location: String, private val deleter: () -> Unit) {
+class SavedDownload(val location: String, val uri: String? = null, private val deleter: () -> Unit) {
     fun delete() = runCatching { deleter() }
 }
 
@@ -742,6 +1079,8 @@ class DownloadController(
     private val workDirProvider: ((String) -> File)? = null,
     // Test seam: redirect probing does real network I/O by default.
     private val redirectChecker: (String) -> String? = { checkRedirectChain(it) },
+    // Test seam: pick a quality without UI; null waits for chooseQuality().
+    private val qualityChooser: ((List<QualityOption>) -> QualityOption?)? = null,
     private val onState: (DownloadUiState) -> Unit,
 ) {
     /**
@@ -755,10 +1094,19 @@ class DownloadController(
      */
     private val activeProcessId = AtomicReference<String?>(null)
     @Volatile private var cancelled = false
+    @Volatile private var chosenQuality: QualityOption? = null
+    @Volatile private var qualityLatch: java.util.concurrent.CountDownLatch? = null
 
     fun cancel() {
         cancelled = true
+        qualityLatch?.countDown()
         activeProcessId.get()?.let { engine.cancel(it) }
+    }
+
+    /** User picked a quality row; releases the waiting download thread. */
+    fun chooseQuality(option: QualityOption) {
+        chosenQuality = option
+        qualityLatch?.countDown()
     }
 
     fun start(url: String) {
@@ -810,10 +1158,12 @@ class DownloadController(
         //    Cancellable: same process id + socket timeout as the download.
         state = state.copy(phase = Phase.FETCHING_INFO)
         emit(state)
+        var meta: VideoMeta? = null
         runCatching { engine.fetchInfo(url, id) }
-            .onSuccess { meta ->
-                if (meta != null) {
-                    state = state.copy(title = meta.title, platform = meta.platform, durationSec = meta.durationSec)
+            .onSuccess {
+                meta = it
+                if (it != null) {
+                    state = state.copy(title = it.title, platform = it.platform, durationSec = it.durationSec)
                     emit(state)
                 }
             }
@@ -823,13 +1173,35 @@ class DownloadController(
             return
         }
 
+        // 1.5) Ask the user for quality before downloading (his choice).
+        // The thread waits on a latch; cancel releases it as CANCELLED.
+        val options = buildQualityOptions(meta)
+        val chosen: QualityOption?
+        if (qualityChooser != null) {
+            chosen = qualityChooser.invoke(options)
+        } else {
+            chosenQuality = null
+            val latch = java.util.concurrent.CountDownLatch(1)
+            qualityLatch = latch
+            state = state.copy(phase = Phase.CHOOSING_QUALITY, qualityOptions = options)
+            emit(state)
+            latch.await()
+            qualityLatch = null
+            chosen = chosenQuality
+        }
+        if (cancelled || chosen == null) {
+            emit(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل.", qualityOptions = emptyList()))
+            return
+        }
+        state = state.copy(qualityOptions = emptyList())
+
         // 2) Download into a private temp dir, then publish to Downloads via MediaStore.
         val workDir = (workDirProvider?.invoke(id)
             ?: File(context!!.cacheDir, "downloads/$id")).apply { mkdirs() }
         try {
             state = state.copy(phase = Phase.DOWNLOADING, progress = 0f)
             emit(state)
-            engine.download(url, id, workDir) { progress, etaSeconds, speed ->
+            engine.download(url, id, workDir, chosen.selector) { progress, etaSeconds, speed ->
                 state = state.copy(
                     phase = Phase.DOWNLOADING,
                     progress = progress,
@@ -865,6 +1237,7 @@ class DownloadController(
                     phase = Phase.DONE,
                     message = "تم التنزيل بنجاح ✅",
                     savedTo = saved.location,
+                    savedUri = saved.uri,
                 ),
             )
         } catch (e: SaveCancelledException) {
@@ -924,7 +1297,7 @@ class DownloadController(
                 runCatching { resolver.delete(uri, null, null) }
                 throw e
             }
-            return SavedDownload("حُفظ في: التنزيلات/صائد الفيديو/${file.name}") {
+            return SavedDownload("حُفظ في: التنزيلات/صائد الفيديو/${file.name}", uri.toString()) {
                 resolver.delete(uri, null, null)
             }
         }.onFailure {
@@ -946,7 +1319,7 @@ class DownloadController(
             runCatching { dest.delete() }
             throw e
         }
-        return SavedDownload("حُفظ في مجلد التطبيق: ${dest.absolutePath}") { dest.delete() }
+        return SavedDownload("حُفظ في مجلد التطبيق: ${dest.absolutePath}", Uri.fromFile(dest).toString()) { dest.delete() }
     }
 
     private fun friendlyError(e: Exception): String {
