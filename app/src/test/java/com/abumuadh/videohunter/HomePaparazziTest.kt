@@ -14,6 +14,6 @@ class HomePaparazziTest {
 
     @Test
     fun homeScreen() {
-        paparazzi.snapshot { VideoHunterApp() }
+        paparazzi.snapshot { VideoHunterApp(DownloadViewModel()) }
     }
 }

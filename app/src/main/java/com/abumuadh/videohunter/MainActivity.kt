@@ -11,6 +11,8 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -38,7 +40,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -52,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
+import com.fasterxml.jackson.databind.ObjectMapper
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
 import java.net.URI
@@ -82,7 +84,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val sharedUrl = extractSharedUrl(intent)
-        setContent { VideoHunterApp(initialUrl = sharedUrl) }
+        // ViewModel survives rotation: download state/controller live there, not in remember.
+        val viewModel = ViewModelProvider(this)[DownloadViewModel::class.java]
+        viewModel.attach(applicationContext)
+        if (viewModel.url.isBlank() && sharedUrl.isNotBlank()) viewModel.url = sharedUrl
+        setContent { VideoHunterApp(viewModel) }
         thread(name = "engine-init") { initEngine(applicationContext) }
     }
 
@@ -106,22 +112,59 @@ fun initEngine(context: Context): Boolean = runCatching {
 }.onFailure { android.util.Log.e("VideoHunter", "init failed", it) }.getOrDefault(false)
 
 @Composable
-fun VideoHunterApp(initialUrl: String = "") {
+fun VideoHunterApp(viewModel: DownloadViewModel) {
     MaterialTheme(colorScheme = darkColorScheme(primary = Emerald)) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
             Surface(modifier = Modifier.fillMaxSize(), color = Background) {
-                HomeScreen(initialUrl)
+                HomeScreen(viewModel)
             }
         }
     }
 }
 
+/**
+ * Holds the URL, UI state and the download controller across configuration
+ * changes (rotation). Recreating the Activity re-reads this same instance,
+ * so an in-flight download keeps its progress and a working cancel button.
+ */
+class DownloadViewModel : ViewModel() {
+    var url by mutableStateOf("")
+    var state by mutableStateOf(DownloadUiState())
+        private set
+    private var controller: DownloadController? = null
+
+    fun attach(context: Context) {
+        if (controller == null) {
+            controller = DownloadController(context.applicationContext) { state = it }
+        }
+    }
+
+    internal fun attachController(c: DownloadController) { controller = c }
+
+    /** Test seam: same wiring as attach(), with a fake engine. */
+    internal fun attachEngine(engine: DownloadEngine) {
+        controller = DownloadController(null, engine) { state = it }
+    }
+
+    fun start() {
+        if (state.busy) return
+        val clean = url.trim()
+        val error = validateUrl(clean)
+        if (error != null) {
+            state = DownloadUiState(phase = Phase.FAILED, message = error)
+        } else {
+            controller?.start(clean)
+        }
+    }
+
+    fun cancel() = controller?.cancel() ?: Unit
+}
+
 @Composable
-private fun HomeScreen(initialUrl: String) {
+private fun HomeScreen(viewModel: DownloadViewModel) {
     val context = LocalContext.current
-    var url by remember { mutableStateOf(initialUrl) }
-    var state by remember { mutableStateOf(DownloadUiState()) }
-    val controller = remember { DownloadController(context.applicationContext) { state = it } }
+    val url = viewModel.url
+    val state = viewModel.state
 
     Column(
         modifier = Modifier
@@ -135,7 +178,7 @@ private fun HomeScreen(initialUrl: String) {
         Spacer(Modifier.height(24.dp))
         OutlinedTextField(
             value = url,
-            onValueChange = { url = it },
+            onValueChange = { viewModel.url = it },
             label = { Text("الصق رابط الفيديو") },
             singleLine = false,
             maxLines = 3,
@@ -146,39 +189,32 @@ private fun HomeScreen(initialUrl: String) {
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(
-                onClick = { pasteFromClipboard(context)?.let { url = it } },
+                onClick = { pasteFromClipboard(context)?.let { viewModel.url = it } },
                 enabled = !state.busy,
                 shape = RoundedCornerShape(16.dp),
             ) { Text("لصق من الحافظة") }
             if (url.isNotBlank() && !state.busy) {
-                OutlinedButton(onClick = { url = "" }, shape = RoundedCornerShape(16.dp)) { Text("مسح") }
+                OutlinedButton(onClick = { viewModel.url = "" }, shape = RoundedCornerShape(16.dp)) { Text("مسح") }
             }
         }
         Spacer(Modifier.height(16.dp))
         if (state.busy) {
             OutlinedButton(
-                onClick = { controller.cancel() },
-                enabled = state.phase == Phase.DOWNLOADING,
+                onClick = { viewModel.cancel() },
+                // Cancel works in every busy phase, including fetching info.
+                enabled = true,
                 modifier = Modifier.fillMaxWidth().height(56.dp)
                     .semantics { contentDescription = "زر إلغاء التنزيل" },
                 shape = RoundedCornerShape(16.dp),
             ) {
                 Text(
-                    if (state.phase == Phase.DOWNLOADING) "إلغاء التنزيل" else "جارٍ التحضير…",
+                    "إلغاء",
                     fontSize = 18.sp, fontWeight = FontWeight.Bold,
                 )
             }
         } else {
             Button(
-                onClick = {
-                    val clean = url.trim()
-                    val error = validateUrl(clean)
-                    if (error != null) {
-                        state = DownloadUiState(phase = Phase.FAILED, message = error)
-                    } else {
-                        controller.start(clean)
-                    }
-                },
+                onClick = { viewModel.start() },
                 modifier = Modifier.fillMaxWidth().height(56.dp)
                     .background(Emerald, RoundedCornerShape(16.dp))
                     .semantics { contentDescription = "زر التنزيل" },
@@ -274,8 +310,66 @@ fun formatDuration(totalSec: Long): String {
     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
 }
 
+data class VideoMeta(val title: String?, val platform: String?, val durationSec: Int)
+
+/** Parses yt-dlp --dump-single-json output. Pure JVM so it is unit-testable. */
+fun parseInfoJson(json: String): VideoMeta? = runCatching {
+    val node = ObjectMapper().readTree(json.lineSequence().last { it.isNotBlank() })
+    VideoMeta(
+        title = node.path("title").textValue()?.ifBlank { node.path("fulltitle").textValue() },
+        platform = node.path("extractor_key").textValue()?.ifBlank { node.path("extractor").textValue() },
+        durationSec = node.path("duration").asInt(0),
+    )
+}.getOrNull()
+
+/**
+ * Engine seam: every operation takes the process id so it can be killed.
+ * getInfo() in youtubedl-android has no process-id overload, so info is
+ * fetched through execute(--dump-single-json) with the same id and a
+ * socket timeout, making cancel work while fetching info too.
+ */
+interface DownloadEngine {
+    fun init(): Boolean
+    fun fetchInfo(url: String, processId: String): VideoMeta?
+    fun download(url: String, processId: String, workDir: File, onProgress: (Float, Long, String?) -> Unit)
+    fun cancel(processId: String)
+}
+
+class RealDownloadEngine(private val context: Context) : DownloadEngine {
+    override fun init(): Boolean = initEngine(context)
+
+    override fun fetchInfo(url: String, processId: String): VideoMeta? {
+        val request = YoutubeDLRequest(url)
+            .addOption("--no-playlist")
+            .addOption("--dump-single-json")
+            .addOption("--socket-timeout", "30")
+            .addOption("--retries", "1")
+        val response = YoutubeDL.getInstance().execute(request, processId)
+        return parseInfoJson(response.out)
+    }
+
+    override fun download(url: String, processId: String, workDir: File, onProgress: (Float, Long, String?) -> Unit) {
+        val request = YoutubeDLRequest(url)
+            .addOption("--no-playlist")
+            .addOption("-f", "bv*+ba/b")
+            .addOption("--merge-output-format", "mp4")
+            .addOption("--socket-timeout", "30")
+            .addOption("--retries", "3")
+            .addOption("-o", File(workDir, "%(title).120B [%(id)s].%(ext)s").absolutePath)
+        YoutubeDL.getInstance().execute(request, processId) { progress, etaSeconds, line ->
+            val speed = Regex("""at\s+(\S+/s)""").find(line)?.groupValues?.get(1)
+            onProgress((progress / 100f).coerceIn(0f, 1f), etaSeconds, speed)
+        }
+    }
+
+    override fun cancel(processId: String) {
+        runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+    }
+}
+
 class DownloadController(
-    private val context: Context,
+    private val context: Context?,
+    private val engine: DownloadEngine = RealDownloadEngine(context!!),
     private val onState: (DownloadUiState) -> Unit,
 ) {
     @Volatile private var processId: String? = null
@@ -283,7 +377,7 @@ class DownloadController(
 
     fun cancel() {
         cancelled = true
-        processId?.let { runCatching { YoutubeDL.getInstance().destroyProcessById(it) } }
+        processId?.let { engine.cancel(it) }
     }
 
     fun start(url: String) {
@@ -296,46 +390,40 @@ class DownloadController(
     private fun runDownload(url: String, id: String) {
         var state = DownloadUiState(phase = Phase.PREPARING)
         onState(state)
-        if (!initEngine(context)) {
+        if (!engine.init()) {
             onState(state.copy(phase = Phase.FAILED, message = "تعذّر تجهيز محرك التنزيل على هذا الهاتف. أعد تشغيل التطبيق وحاول مجددًا."))
             return
         }
+        if (cancelled) {
+            onState(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
+            return
+        }
         // 1) Info (best effort: some sites fail info but still download).
+        //    Cancellable: same process id + socket timeout as the download.
         state = state.copy(phase = Phase.FETCHING_INFO)
         onState(state)
-        runCatching {
-            val info = YoutubeDL.getInstance().getInfo(
-                YoutubeDLRequest(url).addOption("--no-playlist"),
-            )
-            state = state.copy(
-                title = info.title?.ifBlank { info.fulltitle },
-                platform = info.extractorKey?.ifBlank { info.extractor },
-                durationSec = info.duration,
-            )
-            onState(state)
-        }.onFailure { android.util.Log.w("VideoHunter", "getInfo failed, continuing", it) }
+        runCatching { engine.fetchInfo(url, id) }
+            .onSuccess { meta ->
+                if (meta != null) {
+                    state = state.copy(title = meta.title, platform = meta.platform, durationSec = meta.durationSec)
+                    onState(state)
+                }
+            }
+            .onFailure { android.util.Log.w("VideoHunter", "fetchInfo failed, continuing", it) }
         if (cancelled) {
             onState(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
             return
         }
 
         // 2) Download into a private temp dir, then publish to Downloads via MediaStore.
-        val workDir = File(context.cacheDir, "downloads/$id").apply { mkdirs() }
+        val workDir = File(context!!.cacheDir, "downloads/$id").apply { mkdirs() }
         try {
             state = state.copy(phase = Phase.DOWNLOADING, progress = 0f)
             onState(state)
-            val request = YoutubeDLRequest(url)
-                .addOption("--no-playlist")
-                .addOption("-f", "bv*+ba/b")
-                .addOption("--merge-output-format", "mp4")
-                .addOption("--socket-timeout", "30")
-                .addOption("--retries", "3")
-                .addOption("-o", File(workDir, "%(title).120B [%(id)s].%(ext)s").absolutePath)
-            YoutubeDL.getInstance().execute(request, id) { progress, etaSeconds, line ->
-                val speed = Regex("""at\s+(\S+/s)""").find(line)?.groupValues?.get(1)
+            engine.download(url, id, workDir) { progress, etaSeconds, speed ->
                 state = state.copy(
                     phase = Phase.DOWNLOADING,
-                    progress = (progress / 100f).coerceIn(0f, 1f),
+                    progress = progress,
                     etaSec = etaSeconds,
                     speed = speed ?: state.speed,
                 )
@@ -394,7 +482,7 @@ class DownloadController(
             else -> "application/octet-stream"
         }
         runCatching {
-            val resolver = context.contentResolver
+            val resolver = context!!.contentResolver
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, file.name)
                 put(MediaStore.Downloads.MIME_TYPE, mime)
@@ -421,7 +509,7 @@ class DownloadController(
         }.onFailure { android.util.Log.w("VideoHunter", "MediaStore save failed, falling back", it) }
 
         val dir = File(
-            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
+            context!!.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context!!.filesDir,
             "صائد الفيديو",
         ).apply { mkdirs() }
         val dest = File(dir, file.name)

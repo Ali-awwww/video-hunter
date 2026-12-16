@@ -23,7 +23,7 @@ class ScreenshotTest {
 
     @Test
     fun homeScreenPng() {
-        composeRule.setContent { VideoHunterApp() }
+        composeRule.setContent { VideoHunterApp(DownloadViewModel()) }
         composeRule.waitForIdle()
         val bitmap = composeRule.onRoot().captureToImage().asAndroidBitmap()
         val dir = File("build/screenshots").apply { mkdirs() }
