@@ -58,7 +58,11 @@ import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.HttpURLConnection
+import java.net.IDN
+import java.net.InetAddress
 import java.net.URI
+import java.net.URL
 import java.util.UUID
 import kotlin.concurrent.thread
 
@@ -194,9 +198,9 @@ class DownloadViewModel : ViewModel() {
 
     internal fun attachController(c: DownloadController) { controller = c }
 
-    /** Test seam: same wiring as attach(), with a fake engine. */
+    /** Test seam: same wiring as attach(), with a fake engine, no network. */
     internal fun attachEngine(engine: DownloadEngine) {
-        controller = DownloadController(null, engine) { onState(it) }
+        controller = DownloadController(null, engine, redirectChecker = { null }) { onState(it) }
     }
 
     fun start() {
@@ -369,17 +373,242 @@ private fun pasteFromClipboard(context: Context): String? {
     return Regex("""https?://\S+""").find(text)?.value ?: text.ifBlank { null }
 }
 
+private const val LOCAL_URL_ERROR = "روابط الشبكة المحلية غير مدعومة."
+private const val INVALID_URL_ERROR = "هذا الرابط غير صالح، تأكد منه وحاول مجددًا."
+
 /** Returns an Arabic error message, or null when the URL is acceptable. */
 fun validateUrl(url: String): String? {
     if (url.isBlank()) return "الصق رابط الفيديو أولًا."
-    val uri = runCatching { URI(url) }.getOrNull() ?: return "هذا الرابط غير صالح، تأكد منه وحاول مجددًا."
-    if (uri.scheme !in listOf("http", "https")) return "يقبل التطبيق روابط http وhttps فقط."
-    val host = uri.host?.lowercase() ?: return "هذا الرابط غير صالح، تأكد منه وحاول مجددًا."
-    val local = host == "localhost" || host.endsWith(".local") ||
-        host.startsWith("127.") || host.startsWith("10.") || host.startsWith("192.168.") ||
-        Regex("""172\.(1[6-9]|2\d|3[01])\.""").containsMatchIn(host) || host == "::1"
-    if (local) return "روابط الشبكة المحلية غير مدعومة."
+    val uri = runCatching { URI(url) }.getOrNull() ?: return INVALID_URL_ERROR
+    if (uri.scheme?.lowercase() !in listOf("http", "https")) {
+        return "يقبل التطبيق روابط http وhttps فقط."
+    }
+    val host = extractHost(uri) ?: return INVALID_URL_ERROR
+    if (isLocalHost(host)) return LOCAL_URL_ERROR
     return null
+}
+
+/**
+ * Host of [uri], including registry-based authorities Java leaves unparsed:
+ * international (IDN) names and underscores are legitimate public hosts
+ * yt-dlp accepts, so they must not be rejected as malformed. Userinfo and
+ * port are stripped; percent-encoded hosts are refused (only an IPv6 zone
+ * id may carry '%').
+ */
+internal fun extractHost(uri: URI): String? {
+    uri.host?.let { return it.lowercase() }
+    val authority = uri.rawAuthority ?: return null
+    val hostPort = authority.substringAfterLast('@')
+    val host = if (hostPort.startsWith("[")) {
+        hostPort.substringBefore(']').removePrefix("[")
+    } else {
+        hostPort.substringBefore(':')
+    }
+    if (host.isEmpty() || ('%' in host && ':' !in host)) return null
+    return runCatching { IDN.toASCII(host) }.getOrNull()?.lowercase()
+        ?.takeIf { it.isNotEmpty() }
+}
+
+/**
+ * True when [hostRaw] names this device or a non-public network, in any
+ * spelling yt-dlp's resolver would understand: dotted quad, single decimal
+ * (2130706433 = 127.0.0.1), hex (0x7f000001), octal (0177.0.0.1), shortened
+ * forms (127.1), IPv6 loopback/link-local/unique-local, and IPv4-mapped
+ * IPv6. A prefix check on the dotted form alone is bypassable, so the host
+ * is parsed as an address first and classified by range.
+ */
+internal fun isLocalHost(hostRaw: String): Boolean {
+    val host = hostRaw.lowercase().removeSurrounding("[", "]").trimEnd('.')
+    if (host.isEmpty()) return true
+    // Empty labels (127..0.1, .example.com) are malformed; some resolvers
+    // still interpret them, so refuse rather than pass through.
+    if (':' !in host && host.split('.').any { it.isEmpty() }) return true
+    if (host == "localhost" || host.endsWith(".localhost") ||
+        host.endsWith(".local") || host.endsWith(".internal") ||
+        host.endsWith(".home.arpa")
+    ) return true
+    if (':' in host) return isNonPublicIpv6(host)
+    parseIpv4Literal(host)?.let { return isNonPublicIpv4(it) }
+    // Numeric-looking but unparseable (e.g. 999.1.1.1, 08.0.0.1): some
+    // resolvers still interpret these, so refuse rather than pass through.
+    if (host.split('.').all { it.matches(Regex("""0[xX][0-9a-fA-F]+|[0-9]+""")) }) return true
+    // A single-label name (http://router/) only resolves on the LAN.
+    if ('.' !in host) return true
+    return false
+}
+
+/** Parses inet_aton-style IPv4 literals; null when [host] is not one. */
+internal fun parseIpv4Literal(host: String): Long? {
+    val parts = host.split('.')
+    if (parts.size !in 1..4 || parts.any { it.isEmpty() }) return null
+    val values = parts.map { part ->
+        when {
+            part.startsWith("0x") || part.startsWith("0X") ->
+                part.drop(2).toLongOrNull(16)
+            part.length > 1 && part.startsWith("0") ->
+                if (part.all { it in '0'..'7' }) part.toLongOrNull(8) else null
+            part.all { it.isDigit() } -> part.toLongOrNull(10)
+            else -> null
+        } ?: return null
+    }
+    // inet_aton packing: the last part fills the remaining bytes.
+    return when (values.size) {
+        1 -> values[0].takeIf { it <= 0xFFFF_FFFFL }
+        2 -> if (values[0] <= 255 && values[1] <= 0xFF_FFFFL) {
+            (values[0] shl 24) or values[1]
+        } else null
+        3 -> if (values[0] <= 255 && values[1] <= 255 && values[2] <= 0xFFFFL) {
+            (values[0] shl 24) or (values[1] shl 16) or values[2]
+        } else null
+        else -> if (values.all { it <= 255 }) {
+            (values[0] shl 24) or (values[1] shl 16) or (values[2] shl 8) or values[3]
+        } else null
+    }
+}
+
+/** True for every IPv4 range that is not a public unicast address. */
+internal fun isNonPublicIpv4(ip: Long): Boolean {
+    // (network address, prefix length): this-network, private, CGNAT,
+    // loopback, link-local, protocol assignments, documentation,
+    // benchmarking, multicast and reserved space.
+    val ranges = listOf(
+        0x0000_0000L to 8, 0x0A00_0000L to 8, 0x6440_0000L to 10,
+        0x7F00_0000L to 8, 0xA9FE_0000L to 16, 0xAC10_0000L to 12,
+        0xC000_0000L to 24, 0xC000_0200L to 24, 0xC058_6300L to 24,
+        0xC0A8_0000L to 16, 0xC612_0000L to 15, 0xC633_6400L to 24,
+        0xCB00_7100L to 24, 0xE000_0000L to 4, 0xF000_0000L to 4,
+    )
+    return ranges.any { (base, prefix) ->
+        val mask = if (prefix == 0) 0L else (0xFFFF_FFFFL shl (32 - prefix)) and 0xFFFF_FFFFL
+        ip and mask == base and mask
+    }
+}
+
+/** True for IPv6 loopback, link-local, unique-local, mapped-private, etc. */
+internal fun isNonPublicIpv6(host: String): Boolean {
+    // A colon means an address literal, so getByName never does DNS here.
+    val addr = runCatching { InetAddress.getByName(host.substringBefore('%')) }
+        .getOrNull() ?: return true
+    if (addr.isAnyLocalAddress || addr.isLoopbackAddress ||
+        addr.isLinkLocalAddress || addr.isSiteLocalAddress || addr.isMulticastAddress
+    ) return true
+    val b = addr.address
+    // ::ffff:a.b.c.d may come back already converted to an IPv4 address.
+    if (b.size == 4) {
+        return isNonPublicIpv4(b.fold(0L) { acc, byte -> (acc shl 8) or (byte.toLong() and 0xFF) })
+    }
+    if (b.size != 16) return true
+    fun byte(i: Int) = b[i].toInt() and 0xFF
+    // fc00::/7 unique-local.
+    if (byte(0) and 0xFE == 0xFC) return true
+    // 2001:db8::/32 documentation, 100::/64 discard-only.
+    if (byte(0) == 0x20 && byte(1) == 0x01 && byte(2) == 0x0D && byte(3) == 0xB8) return true
+    if (byte(0) == 0x01 && (1..7).all { byte(it) == 0 }) return true
+    // Local-use NAT64 64:ff9b:1::/48 reaches whatever the local translator
+    // maps it to, including the LAN: refuse the whole prefix.
+    if (byte(0) == 0x00 && byte(1) == 0x64 && byte(2) == 0xFF && byte(3) == 0x9B &&
+        byte(4) == 0x00 && byte(5) == 0x01
+    ) return true
+    // 6to4 2002:WWXX:YYZZ:: embeds its IPv4 in bytes 2..5.
+    if (byte(0) == 0x20 && byte(1) == 0x02) {
+        val v4 = (2..5).fold(0L) { acc, i -> (acc shl 8) or byte(i).toLong() }
+        return isNonPublicIpv4(v4)
+    }
+    // Teredo 2001:0000::/32 embeds the client IPv4 XORed in the last 32 bits.
+    if (byte(0) == 0x20 && byte(1) == 0x01 && byte(2) == 0 && byte(3) == 0) {
+        val v4 = (12..15).fold(0L) { acc, i -> (acc shl 8) or byte(i).toLong() }
+        return isNonPublicIpv4(v4 xor 0xFFFF_FFFFL)
+    }
+    // Embedded IPv4: ::ffff:a.b.c.d, ::a.b.c.d and NAT64 64:ff9b::a.b.c.d
+    // are only as public as the address they embed.
+    val embedded = when {
+        (0..9).all { byte(it) == 0 } && byte(10) == 0xFF && byte(11) == 0xFF -> true
+        (0..11).all { byte(it) == 0 } -> true
+        byte(0) == 0x00 && byte(1) == 0x64 && byte(2) == 0xFF && byte(3) == 0x9B &&
+            (4..11).all { byte(it) == 0 } -> true
+        else -> false
+    }
+    if (embedded) {
+        val v4 = (12..15).fold(0L) { acc, i -> (acc shl 8) or byte(i).toLong() }
+        return isNonPublicIpv4(v4)
+    }
+    return false
+}
+
+/**
+ * Follows the redirect chain of [url] (without handing it to yt-dlp, which
+ * would follow redirects into the LAN unchecked) and returns an Arabic
+ * error when any hop lands on, or resolves to, a non-public address.
+ * Best effort: a hop
+ * that cannot be probed (offline, HEAD refused, timeout) does not block
+ * the download, it just leaves that hop to yt-dlp as before.
+ */
+internal fun checkRedirectChain(
+    url: String,
+    maxHops: Int = 10,
+    resolve: (String) -> List<ByteArray> = ::resolveHostAddresses,
+    open: (String) -> Pair<Int, String?> = ::probeRedirect,
+): String? {
+    var current = url
+    repeat(maxHops) {
+        // A public name can still resolve into the LAN (split DNS, DNS
+        // rebinding): classify every resolved address before probing, so
+        // the probe itself never touches a local target either.
+        val host = runCatching { extractHost(URI(current)) }.getOrNull()
+        if (host != null && parseIpv4Literal(host.trimEnd('.')) == null && ':' !in host) {
+            val resolved = runCatching { resolve(host) }.getOrDefault(emptyList())
+            if (resolved.any { isNonPublicResolved(it) }) return LOCAL_URL_ERROR
+        }
+        val (code, location) = runCatching { open(current) }.getOrNull() ?: return null
+        if (code !in 300..399 || location.isNullOrBlank()) return null
+        val next = runCatching { URI(current).resolve(location).toString() }
+            .getOrNull() ?: return null
+        validateUrl(next)?.let { return it }
+        current = next
+    }
+    return "هذا الرابط يعيد التوجيه مرات كثيرة جدًا، تأكد منه وحاول مجددًا."
+}
+
+/** All A/AAAA addresses [host] resolves to; empty when it does not. */
+internal fun resolveHostAddresses(host: String): List<ByteArray> =
+    runCatching { InetAddress.getAllByName(host).map { it.address } }
+        .getOrDefault(emptyList())
+
+/**
+ * Classification for DNS answers. Same ranges as literals, except the
+ * 198.18.0.0/15 benchmarking block: VPN/proxy fake-IP DNS answers public
+ * names from that block and routes them onward, so rejecting it would
+ * break every download behind such a VPN without protecting the LAN.
+ */
+internal fun isNonPublicResolved(bytes: ByteArray): Boolean = when (bytes.size) {
+    4 -> {
+        val v4 = bytes.fold(0L) { acc, b -> (acc shl 8) or (b.toLong() and 0xFF) }
+        val fakeIp = v4 and 0xFFFE_0000L == 0xC612_0000L
+        !fakeIp && isNonPublicIpv4(v4)
+    }
+    16 -> InetAddress.getByAddress(bytes).hostAddress?.let { isNonPublicIpv6(it) } ?: true
+    else -> true
+}
+
+/** One redirect probe: status code and Location header, body never read. */
+private fun probeRedirect(url: String): Pair<Int, String?> {
+    fun request(method: String): Pair<Int, String?> {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        try {
+            conn.instanceFollowRedirects = false
+            conn.requestMethod = method
+            conn.connectTimeout = 5_000
+            conn.readTimeout = 5_000
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) VideoHunter")
+            if (method == "GET") conn.setRequestProperty("Range", "bytes=0-0")
+            return conn.responseCode to conn.getHeaderField("Location")
+        } finally {
+            conn.disconnect()
+        }
+    }
+    val head = request("HEAD")
+    // Some servers refuse HEAD but still redirect GET; only then spend a GET.
+    return if (head.first == 405 || head.first == 501) request("GET") else head
 }
 
 fun formatDuration(totalSec: Long): String {
@@ -479,6 +708,8 @@ class DownloadController(
     // Test seams: publish step and work dir, so SAVING-phase cancel is testable.
     private val saver: ((File, () -> Boolean) -> SavedDownload)? = null,
     private val workDirProvider: ((String) -> File)? = null,
+    // Test seam: redirect probing does real network I/O by default.
+    private val redirectChecker: (String) -> String? = { checkRedirectChain(it) },
     private val onState: (DownloadUiState) -> Unit,
 ) {
     @Volatile private var processId: String? = null
@@ -501,6 +732,17 @@ class DownloadController(
         onState(state)
         if (!engine.init()) {
             onState(state.copy(phase = Phase.FAILED, message = "تعذّر تجهيز محرك التنزيل على هذا الهاتف. أعد تشغيل التطبيق وحاول مجددًا."))
+            return
+        }
+        if (cancelled) {
+            onState(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
+            return
+        }
+        // 0) Re-validate here (not only in the UI) and check where the URL
+        //    redirects before yt-dlp follows it into the local network.
+        val urlError = validateUrl(url) ?: runCatching { redirectChecker(url) }.getOrNull()
+        if (urlError != null) {
+            onState(state.copy(phase = Phase.FAILED, message = urlError))
             return
         }
         if (cancelled) {

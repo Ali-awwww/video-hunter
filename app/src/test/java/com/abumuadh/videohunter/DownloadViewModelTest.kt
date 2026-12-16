@@ -210,6 +210,7 @@ class DownloadViewModelTest {
                 }
             },
             workDirProvider = { Files.createTempDirectory("vh-test").toFile() },
+            redirectChecker = { null },
         ) { states.add(it) }
 
         controller.start("https://www.youtube.com/watch?v=abc")
