@@ -28,12 +28,14 @@ class DownloadViewModelTest {
 
     private class BlockingEngine : DownloadEngine {
         val fetchStarted = CountDownLatch(1)
+        val fetchCount = java.util.concurrent.atomic.AtomicInteger(0)
         @Volatile var cancelledId: String? = null
         private val release = CountDownLatch(1)
 
         override fun init(): Boolean = true
 
         override fun fetchInfo(url: String, processId: String): VideoMeta? {
+            fetchCount.incrementAndGet()
             fetchStarted.countDown()
             // Slow/hung platform; cancel() releases us the way
             // destroyProcessById kills the yt-dlp process.
@@ -95,6 +97,77 @@ class DownloadViewModelTest {
         // Cancel from the recreated screen still reaches the process.
         vm.cancel()
         awaitPhase(vm, Phase.CANCELLED)
+    }
+
+    /**
+     * Regression (كونان المراجع): sharing a second link while a download
+     * was running opened a second Activity (standard launchMode, no
+     * onNewIntent) with its own ViewModel/controller, so a parallel
+     * download could start. Now singleTask + onNewIntent route the link
+     * to the same ViewModel, where onSharedUrl keeps it pending while
+     * busy: exactly one operation runs, and the pending link is promoted
+     * to the field once that operation ends.
+     */
+    @Test
+    fun secondShareDuringFetchInfoKeepsSingleOperation() {
+        val engine = BlockingEngine()
+        val vm = DownloadViewModel()
+        vm.attachEngine(engine)
+        vm.url = "https://www.youtube.com/watch?v=first"
+        vm.start()
+        assertTrue(engine.fetchStarted.await(10, TimeUnit.SECONDS))
+        awaitPhase(vm, Phase.FETCHING_INFO)
+
+        // Second share arrives via onNewIntent into the same screen.
+        vm.onSharedUrl("https://www.tiktok.com/@x/video/2")
+
+        assertEquals("still fetching the first link", Phase.FETCHING_INFO, vm.state.phase)
+        assertEquals("field keeps the running link", "https://www.youtube.com/watch?v=first", vm.url)
+        assertEquals(
+            "second link waits, does not replace or start",
+            "https://www.tiktok.com/@x/video/2", vm.pendingSharedUrl,
+        )
+        assertEquals("exactly one fetch operation", 1, engine.fetchCount.get())
+
+        // Even an explicit start attempt while busy is a no-op.
+        vm.start()
+        assertEquals(1, engine.fetchCount.get())
+
+        vm.cancel()
+        awaitPhase(vm, Phase.CANCELLED)
+        assertEquals(
+            "pending link promoted for the next download",
+            "https://www.tiktok.com/@x/video/2", vm.url,
+        )
+        assertEquals(null, vm.pendingSharedUrl)
+        assertEquals("no second operation ever started", 1, engine.fetchCount.get())
+    }
+
+    @Test
+    fun dismissPendingSharedUrlKeepsRunningOperation() {
+        val engine = BlockingEngine()
+        val vm = DownloadViewModel()
+        vm.attachEngine(engine)
+        vm.url = "https://www.youtube.com/watch?v=first"
+        vm.start()
+        assertTrue(engine.fetchStarted.await(10, TimeUnit.SECONDS))
+        awaitPhase(vm, Phase.FETCHING_INFO)
+        vm.onSharedUrl("https://www.tiktok.com/@x/video/2")
+        vm.dismissPendingSharedUrl()
+        assertEquals(null, vm.pendingSharedUrl)
+        assertEquals(Phase.FETCHING_INFO, vm.state.phase)
+        vm.cancel()
+        awaitPhase(vm, Phase.CANCELLED)
+        assertEquals("dismissed link never promoted", "https://www.youtube.com/watch?v=first", vm.url)
+    }
+
+    @Test
+    fun shareWhileIdleFillsFieldAtOnce() {
+        val vm = DownloadViewModel()
+        vm.url = "https://old.example/video"
+        vm.onSharedUrl("https://www.tiktok.com/@x/video/9")
+        assertEquals("https://www.tiktok.com/@x/video/9", vm.url)
+        assertEquals(null, vm.pendingSharedUrl)
     }
 
     /** Engine that instantly "downloads" a small file. */

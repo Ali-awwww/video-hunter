@@ -2,7 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <application android:label="صائد الفيديو" android:extractNativeLibs="false" android:supportsRtl="true" android:theme="@android:style/Theme.Material.NoActionBar">
-        <activity android:name=".MainActivity" android:exported="true">
+        <!-- singleTask: sharing a second link while a download runs must reuse
+             this instance (onNewIntent) instead of opening a second screen
+             with its own ViewModel/controller and a parallel download. -->
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

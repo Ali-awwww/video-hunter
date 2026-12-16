@@ -83,15 +83,37 @@ data class DownloadUiState(
 }
 
 class MainActivity : ComponentActivity() {
+    private lateinit var viewModel: DownloadViewModel
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val sharedUrl = extractSharedUrl(intent)
         // ViewModel survives rotation: download state/controller live there, not in remember.
-        val viewModel = ViewModelProvider(this)[DownloadViewModel::class.java]
+        viewModel = ViewModelProvider(this)[DownloadViewModel::class.java]
         viewModel.attach(applicationContext)
-        if (viewModel.url.isBlank() && sharedUrl.isNotBlank()) viewModel.url = sharedUrl
+        // Fresh create (not rotation): a shared link must reach the same
+        // ViewModel even if the field already holds an older link.
+        if (savedInstanceState == null && sharedUrl.isNotBlank()) {
+            viewModel.onSharedUrl(sharedUrl)
+        }
         setContent { VideoHunterApp(viewModel) }
         thread(name = "engine-init") { initEngine(applicationContext) }
+    }
+
+    /**
+     * launchMode=singleTask routes a share while this screen exists here
+     * instead of creating a second Activity with its own ViewModel and
+     * controller. The link goes to the same ViewModel: if a download is
+     * busy it is kept pending (never a parallel download), otherwise it
+     * replaces the field ready for the next download.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val sharedUrl = extractSharedUrl(intent)
+        if (sharedUrl.isNotBlank() && ::viewModel.isInitialized) {
+            viewModel.onSharedUrl(sharedUrl)
+        }
     }
 
     private fun extractSharedUrl(intent: Intent?): String {
@@ -133,11 +155,40 @@ class DownloadViewModel : ViewModel() {
     var url by mutableStateOf("")
     var state by mutableStateOf(DownloadUiState())
         private set
+    /** Link shared while busy; promoted to [url] when the operation ends. */
+    var pendingSharedUrl by mutableStateOf<String?>(null)
+        private set
     private var controller: DownloadController? = null
+
+    private fun onState(newState: DownloadUiState) {
+        state = newState
+        if (!newState.busy) {
+            pendingSharedUrl?.let {
+                url = it
+                pendingSharedUrl = null
+            }
+        }
+    }
+
+    /**
+     * A link shared into the existing screen (onNewIntent). While busy it
+     * must not start a second operation nor disturb the running one, so it
+     * waits as [pendingSharedUrl]; when idle it fills the field at once.
+     */
+    fun onSharedUrl(shared: String) {
+        val clean = shared.trim()
+        if (clean.isBlank()) return
+        if (state.busy) {
+            pendingSharedUrl = clean
+        } else {
+            url = clean
+            pendingSharedUrl = null
+        }
+    }
 
     fun attach(context: Context) {
         if (controller == null) {
-            controller = DownloadController(context.applicationContext) { state = it }
+            controller = DownloadController(context.applicationContext) { onState(it) }
         }
     }
 
@@ -145,7 +196,7 @@ class DownloadViewModel : ViewModel() {
 
     /** Test seam: same wiring as attach(), with a fake engine. */
     internal fun attachEngine(engine: DownloadEngine) {
-        controller = DownloadController(null, engine) { state = it }
+        controller = DownloadController(null, engine) { onState(it) }
     }
 
     fun start() {
@@ -158,6 +209,9 @@ class DownloadViewModel : ViewModel() {
             controller?.start(clean)
         }
     }
+
+    /** User drops the waiting shared link; the running operation is untouched. */
+    fun dismissPendingSharedUrl() { pendingSharedUrl = null }
 
     fun cancel() = controller?.cancel() ?: Unit
 }
@@ -188,6 +242,29 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = "حقل رابط الفيديو" },
             shape = RoundedCornerShape(16.dp),
         )
+        viewModel.pendingSharedUrl?.let { pending ->
+            Spacer(Modifier.height(8.dp))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF2A2113)),
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(
+                        "وصل رابط جديد أثناء العمل؛ لن يقاطع العملية الحالية ولن يبدأ تنزيل ثانٍ بالتوازي. سيُجهَّز في الحقل فور انتهائها:",
+                        color = Color(0xFFFFC46B), fontSize = 13.sp,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(pending, color = Color.White, fontSize = 12.sp, maxLines = 2)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { viewModel.dismissPendingSharedUrl() },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.semantics { contentDescription = "تجاهل الرابط المنتظر" },
+                    ) { Text("تجاهل هذا الرابط") }
+                }
+            }
+        }
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(
