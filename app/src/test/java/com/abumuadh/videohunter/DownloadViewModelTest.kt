@@ -1,9 +1,15 @@
 package com.abumuadh.videohunter
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -89,6 +95,76 @@ class DownloadViewModelTest {
         // Cancel from the recreated screen still reaches the process.
         vm.cancel()
         awaitPhase(vm, Phase.CANCELLED)
+    }
+
+    /** Engine that instantly "downloads" a small file. */
+    private class InstantEngine : DownloadEngine {
+        override fun init(): Boolean = true
+        override fun fetchInfo(url: String, processId: String): VideoMeta? = null
+        override fun download(
+            url: String, processId: String, workDir: File,
+            onProgress: (Float, Long, String?) -> Unit,
+        ) {
+            File(workDir, "video.mp4").writeBytes(ByteArray(1024) { 1 })
+            onProgress(1f, 0, null)
+        }
+        override fun cancel(processId: String) = Unit
+    }
+
+    /**
+     * Regression (كونان المراجع): cancel stayed enabled during SAVING but
+     * was never checked after saveToDownloads, so cancelling while a large
+     * file copied still published it and showed DONE. A cancel landing
+     * during/just after publishing must delete the published copy and end
+     * CANCELLED, never DONE.
+     */
+    @Test
+    fun cancelDuringSavingDeletesPublishedAndEndsCancelled() {
+        val states = ConcurrentLinkedQueue<DownloadUiState>()
+        val saveStarted = CountDownLatch(1)
+        val releaseSave = CountDownLatch(1)
+        val publishedDeleted = java.util.concurrent.atomic.AtomicBoolean(false)
+        val controller = DownloadController(
+            context = null,
+            engine = InstantEngine(),
+            saver = { _, _ ->
+                saveStarted.countDown()
+                // Large-file copy: user cancels while this is in flight,
+                // then publishing completes anyway (the old bug's race).
+                releaseSave.await(10, TimeUnit.SECONDS)
+                SavedDownload("حُفظ في: التنزيلات/صائد الفيديو/video.mp4") {
+                    publishedDeleted.set(true)
+                }
+            },
+            workDirProvider = { Files.createTempDirectory("vh-test").toFile() },
+        ) { states.add(it) }
+
+        controller.start("https://www.youtube.com/watch?v=abc")
+        assertTrue(saveStarted.await(10, TimeUnit.SECONDS))
+        controller.cancel()
+        releaseSave.countDown()
+
+        val deadline = System.currentTimeMillis() + 10_000
+        while (states.lastOrNull()?.phase != Phase.CANCELLED &&
+            System.currentTimeMillis() < deadline
+        ) Thread.sleep(20)
+
+        assertEquals(Phase.CANCELLED, states.lastOrNull()?.phase)
+        assertTrue("published copy deleted on cancel", publishedDeleted.get())
+        assertFalse("never reported DONE", states.any { it.phase == Phase.DONE })
+    }
+
+    @Test
+    fun copyWithCancelStopsMidCopy() {
+        val input = ByteArrayInputStream(ByteArray(256 * 1024) { 2 })
+        val output = ByteArrayOutputStream()
+        var checks = 0
+        try {
+            copyWithCancel(input, output) { ++checks > 2 }
+            fail("expected SaveCancelledException")
+        } catch (e: SaveCancelledException) {
+            assertTrue("stopped before copying everything", output.size() < 256 * 1024)
+        }
     }
 
     @Test

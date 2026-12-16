@@ -56,6 +56,8 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.URI
 import java.util.UUID
 import kotlin.concurrent.thread
@@ -367,9 +369,39 @@ class RealDownloadEngine(private val context: Context) : DownloadEngine {
     }
 }
 
+/** Thrown when the user cancels while the downloaded file is being saved. */
+class SaveCancelledException : Exception("save cancelled")
+
+/** A file published to Downloads; [delete] removes the published copy. */
+class SavedDownload(val location: String, private val deleter: () -> Unit) {
+    fun delete() = runCatching { deleter() }
+}
+
+/**
+ * Copies in chunks, checking [isCancelled] between chunks so cancelling
+ * during a large save stops promptly instead of publishing anyway.
+ */
+internal fun copyWithCancel(
+    input: InputStream,
+    output: OutputStream,
+    isCancelled: () -> Boolean,
+) {
+    val buffer = ByteArray(64 * 1024)
+    while (true) {
+        if (isCancelled()) throw SaveCancelledException()
+        val read = input.read(buffer)
+        if (read < 0) break
+        output.write(buffer, 0, read)
+    }
+    if (isCancelled()) throw SaveCancelledException()
+}
+
 class DownloadController(
     private val context: Context?,
     private val engine: DownloadEngine = RealDownloadEngine(context!!),
+    // Test seams: publish step and work dir, so SAVING-phase cancel is testable.
+    private val saver: ((File, () -> Boolean) -> SavedDownload)? = null,
+    private val workDirProvider: ((String) -> File)? = null,
     private val onState: (DownloadUiState) -> Unit,
 ) {
     @Volatile private var processId: String? = null
@@ -416,7 +448,8 @@ class DownloadController(
         }
 
         // 2) Download into a private temp dir, then publish to Downloads via MediaStore.
-        val workDir = File(context!!.cacheDir, "downloads/$id").apply { mkdirs() }
+        val workDir = (workDirProvider?.invoke(id)
+            ?: File(context!!.cacheDir, "downloads/$id")).apply { mkdirs() }
         try {
             state = state.copy(phase = Phase.DOWNLOADING, progress = 0f)
             onState(state)
@@ -442,14 +475,24 @@ class DownloadController(
             }
             state = state.copy(phase = Phase.SAVING, progress = 1f)
             onState(state)
-            val saved = saveToDownloads(file)
+            // Cancel stays live during SAVING: the copy checks it per chunk,
+            // and a cancel landing after publishing deletes the published
+            // copy instead of reporting success.
+            val saved = saver?.invoke(file) { cancelled } ?: saveToDownloads(file)
+            if (cancelled) {
+                saved.delete()
+                onState(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
+                return
+            }
             onState(
                 state.copy(
                     phase = Phase.DONE,
                     message = "تم التنزيل بنجاح ✅",
-                    savedTo = saved,
+                    savedTo = saved.location,
                 ),
             )
+        } catch (e: SaveCancelledException) {
+            onState(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
         } catch (e: YoutubeDL.CanceledException) {
             onState(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
         } catch (e: Exception) {
@@ -470,7 +513,7 @@ class DownloadController(
      * permission needed). Falls back to the app-specific external Downloads folder.
      * Returns a human-readable Arabic location.
      */
-    private fun saveToDownloads(file: File): String {
+    private fun saveToDownloads(file: File): SavedDownload {
         val mime = when (file.extension.lowercase()) {
             "mp4", "m4v" -> "video/mp4"
             "webm" -> "video/webm"
@@ -496,25 +539,39 @@ class DownloadController(
                 ?: error("MediaStore insert returned null")
             try {
                 resolver.openOutputStream(uri)?.use { out ->
-                    file.inputStream().use { it.copyTo(out) }
+                    file.inputStream().use { copyWithCancel(it, out) { cancelled } }
                 } ?: error("openOutputStream returned null")
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
             } catch (e: Exception) {
+                // Includes cancel mid-copy: the pending row must not survive.
                 runCatching { resolver.delete(uri, null, null) }
                 throw e
             }
-            return "حُفظ في: التنزيلات/صائد الفيديو/${file.name}"
-        }.onFailure { android.util.Log.w("VideoHunter", "MediaStore save failed, falling back", it) }
+            return SavedDownload("حُفظ في: التنزيلات/صائد الفيديو/${file.name}") {
+                resolver.delete(uri, null, null)
+            }
+        }.onFailure {
+            // A user cancel is not a MediaStore failure: never fall back.
+            if (it is SaveCancelledException) throw it
+            android.util.Log.w("VideoHunter", "MediaStore save failed, falling back", it)
+        }
 
         val dir = File(
             context!!.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context!!.filesDir,
             "صائد الفيديو",
         ).apply { mkdirs() }
         val dest = File(dir, file.name)
-        file.copyTo(dest, overwrite = true)
-        return "حُفظ في مجلد التطبيق: ${dest.absolutePath}"
+        try {
+            dest.outputStream().use { out ->
+                file.inputStream().use { copyWithCancel(it, out) { cancelled } }
+            }
+        } catch (e: Exception) {
+            runCatching { dest.delete() }
+            throw e
+        }
+        return SavedDownload("حُفظ في مجلد التطبيق: ${dest.absolutePath}") { dest.delete() }
     }
 
     private fun friendlyError(e: Exception): String {
