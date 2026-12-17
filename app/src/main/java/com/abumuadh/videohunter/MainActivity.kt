@@ -152,7 +152,7 @@ class MainActivity : ComponentActivity() {
             Intent.ACTION_VIEW -> intent.dataString
             else -> null
         } ?: return ""
-        return Regex("""https?://\S+""").find(text)?.value?.trimEnd('.', ',', ')') ?: ""
+        return extractUrlFromText(text) ?: ""
     }
 }
 
@@ -754,7 +754,37 @@ private fun pasteFromClipboard(context: Context): String? {
     val clip: ClipData = cm.primaryClip ?: return null
     if (clip.itemCount == 0) return null
     val text = clip.getItemAt(0).coerceToText(context)?.toString()?.trim() ?: return null
-    return Regex("""https?://\S+""").find(text)?.value ?: text.ifBlank { null }
+    return extractUrlFromText(text) ?: text.ifBlank { null }
+}
+
+/**
+ * Extracts the first http(s) URL from surrounding text (a shared message or
+ * a clipboard paste), stripping trailing punctuation that belongs to the
+ * sentence, not the link: Arabic and Latin sentence punctuation, quotes,
+ * and closing brackets that have no matching opening bracket inside the
+ * URL. A balanced closing bracket is part of the real link (e.g. a
+ * Wikipedia title ending in "(bar)") and is kept.
+ */
+fun extractUrlFromText(text: String): String? {
+    var url = Regex("""https?://\S+""").find(text)?.value ?: return null
+    val sentencePunctuation = setOf(
+        '.', ',', ';', ':', '!', '?', '…',
+        '،', '؛', '؟', '۔',
+        '"', '\'', '`', '«', '»', '‹', '›', '“', '”', '‘', '’',
+    )
+    val bracketPairs = mapOf(')' to '(', ']' to '[', '}' to '{', '>' to '<')
+    while (url.isNotEmpty()) {
+        val last = url.last()
+        val opening = bracketPairs[last]
+        val strip = when {
+            last in sentencePunctuation -> true
+            opening != null -> url.count { it == last } > url.count { it == opening }
+            else -> false
+        }
+        if (!strip) break
+        url = url.dropLast(1)
+    }
+    return url.ifBlank { null }
 }
 
 private const val LOCAL_URL_ERROR = "روابط الشبكة المحلية غير مدعومة."
