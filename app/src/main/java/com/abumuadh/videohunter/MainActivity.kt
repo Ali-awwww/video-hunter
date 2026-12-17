@@ -1858,6 +1858,28 @@ internal fun saveFallbackCopy(
     return dest
 }
 
+/**
+ * Publishes a pending MediaStore row by clearing IS_PENDING via
+ * [clearPending], which returns how many rows the update affected.
+ * Zero means the row is gone or the provider refused it, so the file
+ * would stay IS_PENDING=1: invisible to the library query (which
+ * requires IS_PENDING=0) and to other apps, while the user would
+ * still hear «تم التنزيل بنجاح». That is a save failure, not success:
+ * delete the row and throw so the caller falls back to the app folder.
+ */
+internal fun publishPendingRow(clearPending: () -> Int, deleteRow: () -> Unit) {
+    val updated = try {
+        clearPending()
+    } catch (e: Exception) {
+        runCatching { deleteRow() }
+        throw e
+    }
+    if (updated == 0) {
+        runCatching { deleteRow() }
+        error("MediaStore IS_PENDING update affected 0 rows")
+    }
+}
+
 class DownloadController(
     private val context: Context?,
     private val engine: DownloadEngine = RealDownloadEngine(context!!),
@@ -2094,7 +2116,13 @@ class DownloadController(
                 } ?: error("openOutputStream returned null")
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
+                // update==0 leaves the row pending and invisible; that
+                // must fail into the delete/fallback path below instead
+                // of announcing a successful save.
+                publishPendingRow(
+                    clearPending = { resolver.update(uri, values, null, null) },
+                    deleteRow = { resolver.delete(uri, null, null) },
+                )
             } catch (e: Exception) {
                 // Includes cancel mid-copy: the pending row must not survive.
                 runCatching { resolver.delete(uri, null, null) }
