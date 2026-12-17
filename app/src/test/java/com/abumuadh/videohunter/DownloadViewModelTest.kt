@@ -210,7 +210,7 @@ class DownloadViewModelTest {
                 }
             },
             workDirProvider = { Files.createTempDirectory("vh-test").toFile() },
-            redirectChecker = { null },
+            redirectChecker = { _, _ -> null },
             qualityChooser = { it.first() },
         ) { states.add(it) }
 
@@ -248,7 +248,7 @@ class DownloadViewModelTest {
             context = null,
             engine = engine,
             workDirProvider = { Files.createTempDirectory("vh-test").toFile() },
-            redirectChecker = { null },
+            redirectChecker = { _, _ -> null },
             qualityChooser = { it.first() },
         ) { states.add(it) }
 
@@ -343,6 +343,59 @@ class DownloadViewModelTest {
             dir.deleteRecursively()
             srcDir.deleteRecursively()
         }
+    }
+
+    /**
+     * Regression (كونان المراجع): cancel did nothing during the redirect
+     * check — runDownload only looked at the flag before and after it,
+     * and the chain probed up to 10 hops at ~10s each, so a slow server
+     * kept the app busy ~100s after cancel. The chain now receives the
+     * cancel flag (checked before/after every hop) plus an overall
+     * deadline: cancelling mid-chain must end CANCELLED promptly,
+     * without probing the remaining hops.
+     */
+    @Test
+    fun cancelDuringRedirectChainEndsCancelledWithoutRemainingHops() {
+        val probes = java.util.concurrent.atomic.AtomicInteger(0)
+        val states = ConcurrentLinkedQueue<DownloadUiState>()
+        val controller = DownloadController(
+            context = null,
+            engine = InstantEngine(),
+            workDirProvider = { Files.createTempDirectory("vh-test").toFile() },
+            redirectChecker = { url, isCancelled ->
+                checkRedirectChain(
+                    url,
+                    resolve = { emptyList() },
+                    isCancelled = isCancelled,
+                ) {
+                    probes.incrementAndGet()
+                    Thread.sleep(100) // slow hop
+                    302 to "https://example.com/next${probes.get()}"
+                }
+            },
+            qualityChooser = { it.first() },
+        ) { states.add(it) }
+
+        val startedAt = System.currentTimeMillis()
+        controller.start("https://example.com/v")
+        Thread.sleep(250) // a couple of hops in, chain still running
+        controller.cancel()
+
+        val deadline = System.currentTimeMillis() + 10_000
+        while (states.lastOrNull()?.phase != Phase.CANCELLED &&
+            System.currentTimeMillis() < deadline
+        ) Thread.sleep(20)
+
+        assertEquals(Phase.CANCELLED, states.lastOrNull()?.phase)
+        assertTrue(
+            "stopped without probing all 10 hops (probes=${probes.get()})",
+            probes.get() < 10,
+        )
+        assertTrue(
+            "ended promptly, not after the whole chain",
+            System.currentTimeMillis() - startedAt < 5_000,
+        )
+        assertFalse("never reported DONE", states.any { it.phase == Phase.DONE })
     }
 
     @Test

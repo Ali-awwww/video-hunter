@@ -257,7 +257,7 @@ class DownloadViewModel : ViewModel() {
 
     /** Test seam: same wiring as attach(), with a fake engine, no network. */
     internal fun attachEngine(engine: DownloadEngine) {
-        controller = DownloadController(null, engine, redirectChecker = { null }) { onState(it) }
+        controller = DownloadController(null, engine, redirectChecker = { _, _ -> null }) { onState(it) }
     }
 
     fun start() {
@@ -961,10 +961,22 @@ internal fun checkRedirectChain(
     url: String,
     maxHops: Int = 10,
     resolve: (String) -> List<ByteArray> = ::resolveHostAddresses,
+    isCancelled: () -> Boolean = { false },
+    deadlineMs: Long = 20_000,
+    nowMs: () -> Long = System::currentTimeMillis,
     open: (String) -> Pair<Int, String?> = ::probeRedirect,
 ): String? {
+    // Cancel and an overall deadline bound the whole chain: each probe
+    // alone may take ~10s (5s connect + 5s read) over up to 10 hops, so
+    // a slow or hung server used to keep the app busy ~100s after the
+    // user pressed cancel. Stopping returns null (best effort as with an
+    // unprobeable hop); the caller re-checks its cancelled flag and ends
+    // CANCELLED instead of downloading.
+    val startedAt = nowMs()
+    fun stopped() = isCancelled() || nowMs() - startedAt >= deadlineMs
     var current = url
     repeat(maxHops) {
+        if (stopped()) return null
         // A public name can still resolve into the LAN (split DNS, DNS
         // rebinding): classify every resolved address before probing, so
         // the probe itself never touches a local target either.
@@ -973,7 +985,9 @@ internal fun checkRedirectChain(
             val resolved = runCatching { resolve(host) }.getOrDefault(emptyList())
             if (resolved.any { isNonPublicResolved(it) }) return LOCAL_URL_ERROR
         }
+        if (stopped()) return null
         val (code, location) = runCatching { open(current) }.getOrNull() ?: return null
+        if (stopped()) return null
         if (code !in 300..399 || location.isNullOrBlank()) return null
         val next = runCatching { URI(current).resolve(location).toString() }
             .getOrNull() ?: return null
@@ -1610,7 +1624,8 @@ class DownloadController(
     private val saver: ((File, () -> Boolean) -> SavedDownload)? = null,
     private val workDirProvider: ((String) -> File)? = null,
     // Test seam: redirect probing does real network I/O by default.
-    private val redirectChecker: (String) -> String? = { checkRedirectChain(it) },
+    private val redirectChecker: (String, () -> Boolean) -> String? =
+        { url, isCancelled -> checkRedirectChain(url, isCancelled = isCancelled) },
     // Test seam: pick a quality without UI; null waits for chooseQuality().
     private val qualityChooser: ((List<QualityOption>) -> QualityOption?)? = null,
     private val onState: (DownloadUiState) -> Unit,
@@ -1677,13 +1692,13 @@ class DownloadController(
         }
         // 0) Re-validate here (not only in the UI) and check where the URL
         //    redirects before yt-dlp follows it into the local network.
-        val urlError = validateUrl(url) ?: runCatching { redirectChecker(url) }.getOrNull()
-        if (urlError != null) {
-            emit(state.copy(phase = Phase.FAILED, message = urlError))
-            return
-        }
+        val urlError = validateUrl(url) ?: runCatching { redirectChecker(url) { cancelled } }.getOrNull()
         if (cancelled) {
             emit(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
+            return
+        }
+        if (urlError != null) {
+            emit(state.copy(phase = Phase.FAILED, message = urlError))
             return
         }
         // 1) Info (best effort: some sites fail info but still download).

@@ -150,6 +150,39 @@ class UrlValidationTest {
         assertFalse(request.contains("VideoHunter"))
     }
 
+    /**
+     * Regression (كونان المراجع): the redirect chain had no cancel check
+     * between hops and no overall deadline, so 10 slow hops could hold
+     * the app ~100s after cancel. Cancel stops it before the next hop,
+     * and the deadline bounds the whole chain (best effort: returns
+     * null, leaving the hop to yt-dlp as an unprobeable hop does).
+     */
+    @Test fun redirectChainHonoursCancelAndDeadline() {
+        val noDns: (String) -> List<ByteArray> = { emptyList() }
+        // Cancelled from the start: no hop is probed at all.
+        var probes = 0
+        assertNull(checkRedirectChain(
+            "https://example.com/v", resolve = noDns, isCancelled = { true },
+        ) { probes++; 302 to "https://example.com/next" })
+        assertEquals(0, probes)
+        // Cancel landing mid-chain stops before the remaining hops.
+        probes = 0
+        assertNull(checkRedirectChain(
+            "https://example.com/v", resolve = noDns,
+            isCancelled = { probes >= 2 },
+        ) { probes++; 302 to "https://example.com/next$probes" })
+        assertEquals(2, probes)
+        // Deadline: fake clock advances 6s per probe, 20s budget stops
+        // the chain well before 10 hops.
+        probes = 0
+        var clock = 0L
+        assertNull(checkRedirectChain(
+            "https://example.com/v", resolve = noDns,
+            deadlineMs = 20_000, nowMs = { clock },
+        ) { probes++; clock += 6_000; 302 to "https://example.com/next$probes" })
+        assertTrue("deadline stopped chain early (probes=$probes)", probes in 1..5)
+    }
+
     @Test fun formatsDuration() {
         assertEquals("1:05", formatDuration(65))
         assertEquals("1:01:01", formatDuration(3661))
