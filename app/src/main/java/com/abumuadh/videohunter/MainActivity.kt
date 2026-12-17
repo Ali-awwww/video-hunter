@@ -1517,24 +1517,34 @@ class DownloadController(
         return SavedDownload("حُفظ في مجلد التطبيق: ${dest.absolutePath}", Uri.fromFile(dest).toString()) { dest.delete() }
     }
 
-    private fun friendlyError(e: Exception): String {
-        val raw = (e.message ?: "").lowercase()
-        return when {
-            "unsupported url" in raw ->
-                "هذه المنصة أو هذا الرابط غير مدعوم بعد. جرّب رابطًا مباشرًا للفيديو."
-            "private" in raw || "login" in raw || "sign in" in raw || "cookies" in raw ->
-                "هذا المحتوى خاص أو يتطلب تسجيل دخول، ولا يمكن تنزيله حاليًا."
-            "unavailable" in raw || "not available" in raw || "removed" in raw || "404" in raw ->
-                "الفيديو غير متاح: قد يكون محذوفًا أو مقيدًا في بلدك."
-            "unable to download" in raw || "network" in raw || "timed out" in raw ||
-                "connection" in raw || "name resolution" in raw ->
-                "تعذّر الاتصال بالمنصة. تحقق من الإنترنت وحاول مجددًا."
-            "age" in raw || "confirm your age" in raw ->
-                "هذا المحتوى مقيد بالعمر ويتطلب حسابًا مسجلًا."
-            else -> {
-                val detail = e.message?.lineSequence()?.lastOrNull { it.isNotBlank() }?.take(180)
-                "فشل التنزيل." + (detail?.let { "\nتفاصيل: $it" } ?: "")
-            }
+}
+
+/**
+ * Arabic classification of a download failure. Age restriction must match a
+ * whole age phrase only: the bare substring "age" also occurs inside
+ * "webpage", "message" and "storage", which used to mislabel ordinary
+ * extraction errors as age-restricted.
+ */
+internal fun friendlyError(e: Exception): String {
+    val raw = (e.message ?: "").lowercase()
+    return when {
+        "unsupported url" in raw ->
+            "هذه المنصة أو هذا الرابط غير مدعوم بعد. جرّب رابطًا مباشرًا للفيديو."
+        // Before the sign-in branch: yt-dlp's age wording is
+        // "Sign in to confirm your age", which is an age restriction.
+        "confirm your age" in raw || "age-restricted" in raw || "age restricted" in raw ||
+            "age gate" in raw || "age-gate" in raw ->
+            "هذا المحتوى مقيد بالعمر ويتطلب حسابًا مسجلًا."
+        "private" in raw || "login" in raw || "sign in" in raw || "cookies" in raw ->
+            "هذا المحتوى خاص أو يتطلب تسجيل دخول، ولا يمكن تنزيله حاليًا."
+        "unavailable" in raw || "not available" in raw || "removed" in raw || "404" in raw ->
+            "الفيديو غير متاح: قد يكون محذوفًا أو مقيدًا في بلدك."
+        "unable to download" in raw || "network" in raw || "timed out" in raw ||
+            "connection" in raw || "name resolution" in raw ->
+            "تعذّر الاتصال بالمنصة. تحقق من الإنترنت وحاول مجددًا."
+        else -> {
+            val detail = e.message?.lineSequence()?.lastOrNull { it.isNotBlank() }?.take(180)
+            "فشل التنزيل." + (detail?.let { "\nتفاصيل: $it" } ?: "")
         }
     }
 }
