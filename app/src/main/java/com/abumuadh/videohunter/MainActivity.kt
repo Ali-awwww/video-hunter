@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -39,6 +40,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -291,6 +293,9 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
     }
     var downloads by remember { mutableStateOf<List<DownloadedVideo>>(emptyList()) }
     var libraryLoading by remember { mutableStateOf(false) }
+    // Row awaiting delete confirmation, and the last delete failure to show.
+    var pendingDelete by remember { mutableStateOf<DownloadedVideo?>(null) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     // The MediaStore query and fallback listFiles run on IO so entering
     // the screen or tapping refresh never freezes the UI, however many
@@ -436,18 +441,66 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
                             color = Muted, fontSize = 12.sp,
                         )
                         Spacer(Modifier.height(8.dp))
-                        Button(
-                            onClick = { playing = video },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Emerald, contentColor = Color(0xFF04241B)),
-                            modifier = Modifier.semantics { contentDescription = "تشغيل ${video.name}" },
-                        ) { Text("▶ تشغيل", fontWeight = FontWeight.Bold) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Button(
+                                onClick = { playing = video },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Emerald, contentColor = Color(0xFF04241B)),
+                                modifier = Modifier.semantics { contentDescription = "تشغيل ${video.name}" },
+                            ) { Text("▶ تشغيل", fontWeight = FontWeight.Bold) }
+                            // Player errors tell the user to delete a corrupt
+                            // file from here, so every row must offer it.
+                            OutlinedButton(
+                                onClick = { pendingDelete = video },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.semantics { contentDescription = "حذف ${video.name}" },
+                            ) { Text("حذف", color = Color(0xFFFF8A80), fontWeight = FontWeight.Bold) }
+                        }
                     }
                 }
             }
         }
+        deleteError?.let { error ->
+            Spacer(Modifier.height(8.dp))
+            Text(error, color = Color(0xFFFF8A80), fontSize = 13.sp)
+        }
         Spacer(Modifier.height(20.dp))
         Text("يُحفظ التنزيل في مجلد التنزيلات/صائد الفيديو على هاتفك.", color = Muted, fontSize = 13.sp)
+    }
+
+    pendingDelete?.let { video ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("حذف هذا الفيديو؟") },
+            text = { Text("سيُحذف «${video.name}» من هاتفك نهائيًا. لا يمكن التراجع عن الحذف.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDelete = null
+                        deleteError = null
+                        scope.launch {
+                            val updated = loadLibrary {
+                                applyLibraryDelete(downloads, video, confirmed = true) {
+                                    deleteDownloadFile(context, it)
+                                }
+                            }
+                            if (updated == downloads) {
+                                deleteError = "تعذّر حذف «${video.name}». حدّث القائمة وحاول مجددًا."
+                            }
+                            downloads = updated
+                            refreshLibrary()
+                        }
+                    },
+                    modifier = Modifier.semantics { contentDescription = "تأكيد حذف ${video.name}" },
+                ) { Text("حذف نهائيًا", color = Color(0xFFFF8A80), fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDelete = null },
+                    modifier = Modifier.semantics { contentDescription = "إلغاء الحذف" },
+                ) { Text("إلغاء") }
+            },
+        )
     }
 }
 
@@ -1382,6 +1435,51 @@ fun queryDownloads(context: Context): List<DownloadedVideo> {
     }.getOrDefault(emptyList())
 
     return mergeDownloads(mediaStore, fallback)
+}
+
+/**
+ * Library list after a delete request. Cancelling the confirmation keeps
+ * every row and never calls [deleter]; confirming removes the row only
+ * when the file was actually deleted, so a failed delete keeps the row
+ * visible instead of pretending it is gone. Pure for tests.
+ */
+fun applyLibraryDelete(
+    downloads: List<DownloadedVideo>,
+    video: DownloadedVideo,
+    confirmed: Boolean,
+    deleter: (DownloadedVideo) -> Boolean,
+): List<DownloadedVideo> = when {
+    !confirmed -> downloads
+    deleter(video) -> downloads.filter { it.uri != video.uri }
+    else -> downloads
+}
+
+/**
+ * Deletes a library file for real: a MediaStore row (content uri) through
+ * the content resolver, a fallback-folder file (file uri) from disk. A
+ * same-name fallback twin of a MediaStore row (hidden by mergeDownloads)
+ * is removed too, or it would resurface as the same row after refresh.
+ * True only when the row's own file is gone.
+ */
+fun deleteDownloadFile(context: Context, video: DownloadedVideo): Boolean {
+    val uri = Uri.parse(video.uri)
+    val deleted = runCatching {
+        when (uri.scheme) {
+            "content" -> context.contentResolver.delete(uri, null, null) > 0
+            "file" -> uri.path?.let { File(it).delete() } ?: false
+            else -> false
+        }
+    }.getOrDefault(false)
+    if (deleted && uri.scheme == "content") {
+        val roots = listOfNotNull(
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
+            context.filesDir,
+        ).distinctBy { it.absolutePath }
+        roots.forEach { root ->
+            runCatching { File(File(root, "صائد الفيديو"), video.name).delete() }
+        }
+    }
+    return deleted
 }
 
 /**
