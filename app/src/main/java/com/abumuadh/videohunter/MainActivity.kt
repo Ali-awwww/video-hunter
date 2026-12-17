@@ -293,6 +293,7 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
     }
     var downloads by remember { mutableStateOf<List<DownloadedVideo>>(emptyList()) }
     var libraryLoading by remember { mutableStateOf(false) }
+    val libraryGate = remember { LibraryRefreshGate() }
     // Row awaiting delete confirmation, and the last delete failure to show.
     var pendingDelete by remember { mutableStateOf<DownloadedVideo?>(null) }
     var deleteError by remember { mutableStateOf<String?>(null) }
@@ -301,12 +302,22 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
     // the screen or tapping refresh never freezes the UI, however many
     // downloads exist. One refresh at a time; the button shows it.
     fun refreshLibrary() {
-        if (libraryLoading) return
+        // A request during a running query (download DONE, post-delete)
+        // must not be dropped: the gate marks it pending and the running
+        // refresh re-queries once after finishing, so a just-saved video
+        // appears and a just-deleted row is not resurrected by the stale
+        // in-flight query.
+        if (!libraryGate.request()) return
         libraryLoading = true
         scope.launch {
             try {
-                downloads = loadLibrary { queryDownloads(context) }
+                var rerun = true
+                while (rerun) {
+                    downloads = loadLibrary { queryDownloads(context) }
+                    rerun = libraryGate.finish()
+                }
             } finally {
+                libraryGate.reset()
                 libraryLoading = false
             }
         }
@@ -1386,6 +1397,44 @@ fun librarySelection(): Pair<String, Array<String>> =
  * المنزّلة» never blocks the UI thread, however many downloads exist.
  */
 suspend fun <T> loadLibrary(query: () -> T): T = withContext(Dispatchers.IO) { query() }
+
+/**
+ * One library query at a time, without dropping refresh requests that
+ * arrive while a query is running. [request] returns true when the
+ * caller should start querying; during a running query it records a
+ * pending refresh instead. [finish] is called after each query and
+ * returns true exactly once when a pending request arrived, so the
+ * caller re-queries with post-change state (a completed download is
+ * not missed, a deleted row is not restored by the stale query).
+ * Main-thread confined by the UI. Pure for tests.
+ */
+class LibraryRefreshGate {
+    private var loading = false
+    private var pending = false
+
+    fun request(): Boolean {
+        if (loading) {
+            pending = true
+            return false
+        }
+        loading = true
+        return true
+    }
+
+    fun finish(): Boolean {
+        if (pending) {
+            pending = false
+            return true
+        }
+        loading = false
+        return false
+    }
+
+    fun reset() {
+        loading = false
+        pending = false
+    }
+}
 
 fun queryDownloads(context: Context): List<DownloadedVideo> {
     val mediaStore = runCatching {

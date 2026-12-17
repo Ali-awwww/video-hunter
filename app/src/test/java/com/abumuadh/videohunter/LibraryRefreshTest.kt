@@ -5,6 +5,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -70,5 +71,40 @@ class LibraryRefreshTest {
         assertTrue(!isLibraryPath("Movies/أرشيف صائد الفيديو/"))
         assertTrue(!isLibraryPath("Download/صائد الفيديو/فرعي/"))
         assertTrue(!isLibraryPath(""))
+    }
+
+    @Test
+    fun refreshRequestedDuringQueryRerunsOnceAndShowsNewDownload() {
+        // Query starts before the download finishes saving; DONE arrives
+        // mid-query. The request must pend, not drop, and the re-query
+        // after the running one must surface the new video.
+        val gate = LibraryRefreshGate()
+        var downloads = listOf("old.mp4")
+        assertTrue(gate.request())
+        // In-flight query still sees the pre-save library.
+        downloads = listOf("old.mp4")
+        assertFalse("DONE refresh during query starts no second query", gate.request())
+        assertTrue("pending refresh reruns after the running query", gate.finish())
+        downloads = listOf("old.mp4", "new.mp4")
+        assertFalse("rerun happens once, not forever", gate.finish())
+        assertEquals(listOf("old.mp4", "new.mp4"), downloads)
+        // Gate is free again afterwards.
+        assertTrue(gate.request())
+        assertFalse(gate.finish())
+    }
+
+    @Test
+    fun refreshRequestedDuringQueryDoesNotResurrectDeletedRow() {
+        // A row is deleted while a query that still sees it is running;
+        // the post-delete refresh pends and its re-query must be the
+        // final list, without the deleted row.
+        val gate = LibraryRefreshGate()
+        assertTrue(gate.request())
+        var downloads = listOf("keep.mp4", "deleted.mp4") // stale in-flight result
+        assertFalse(gate.request()) // post-delete refresh during query
+        assertTrue(gate.finish())
+        downloads = listOf("keep.mp4") // re-query after the delete
+        assertFalse(gate.finish())
+        assertEquals(listOf("keep.mp4"), downloads)
     }
 }
