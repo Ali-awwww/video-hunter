@@ -39,7 +39,25 @@ class LibraryRefreshTest {
     fun librarySelectionRestrictsRelativePathToOurFolder() {
         val (selection, args) = librarySelection()
         assertTrue(selection.contains("relative_path"))
-        assertEquals(1, args.size)
-        assertTrue(args[0].contains("صائد الفيديو"))
+        // Exact-path equality only: no LIKE containment that would pull in
+        // look-alike folders containing our name.
+        assertTrue(!selection.contains("LIKE"))
+        assertEquals(
+            listOf("Download/صائد الفيديو", "Download/صائد الفيديو/"),
+            args.toList(),
+        )
+    }
+
+    @Test
+    fun libraryPathMatchesOnlyOurExactFolder() {
+        // Our own folder, with or without the trailing slash MediaStore
+        // may keep, stays in the library.
+        assertTrue(isLibraryPath("Download/صائد الفيديو"))
+        assertTrue(isLibraryPath("Download/صائد الفيديو/"))
+        // Folders merely containing our name are not our downloads.
+        assertTrue(!isLibraryPath("Download/صائد الفيديو القديم/"))
+        assertTrue(!isLibraryPath("Movies/أرشيف صائد الفيديو/"))
+        assertTrue(!isLibraryPath("Download/صائد الفيديو/فرعي/"))
+        assertTrue(!isLibraryPath(""))
     }
 }

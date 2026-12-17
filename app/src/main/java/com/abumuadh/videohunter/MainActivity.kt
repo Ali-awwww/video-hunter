@@ -1282,12 +1282,28 @@ fun mergeDownloads(
  * MediaStore fails, so a fallback-saved download does not vanish from
  * «فيديوهاتي المنزّلة» after a refresh.
  */
+/** Exact MediaStore relative path saveToDownloads writes our downloads to. */
+const val LIBRARY_RELATIVE_PATH = "Download/صائد الفيديو"
+
+/**
+ * True only for our own folder's exact relative path (MediaStore may or
+ * may not keep the trailing slash). A folder merely containing our name,
+ * like «Download/صائد الفيديو القديم/», is not ours and must not appear
+ * in «فيديوهاتي المنزّلة».
+ */
+fun isLibraryPath(path: String): Boolean =
+    path == LIBRARY_RELATIVE_PATH || path == "$LIBRARY_RELATIVE_PATH/"
+
 /**
  * Selection restricting the library query to our folder in MediaStore
  * itself, instead of fetching every download and filtering in Kotlin.
+ * Exact-path equality, not LIKE containment, so look-alike folders whose
+ * name contains ours are excluded by the query itself.
  */
 fun librarySelection(): Pair<String, Array<String>> =
-    "${MediaStore.Downloads.RELATIVE_PATH} LIKE ?" to arrayOf("%صائد الفيديو%")
+    "(${MediaStore.Downloads.RELATIVE_PATH} = ? OR " +
+        "${MediaStore.Downloads.RELATIVE_PATH} = ?)" to
+        arrayOf(LIBRARY_RELATIVE_PATH, "$LIBRARY_RELATIVE_PATH/")
 
 /**
  * Runs the library query on Dispatchers.IO so refreshing «فيديوهاتي
@@ -1317,7 +1333,7 @@ fun queryDownloads(context: Context): List<DownloadedVideo> {
             val pathI = c.getColumnIndex(MediaStore.Downloads.RELATIVE_PATH)
             while (c.moveToNext()) {
                 val path = if (pathI >= 0) c.getString(pathI) ?: "" else ""
-                if ("صائد الفيديو" !in path) continue
+                if (!isLibraryPath(path)) continue
                 val uri = Uri.withAppendedPath(collection, c.getLong(idI).toString())
                 items += DownloadedVideo(
                     name = c.getString(nameI) ?: continue,
@@ -1806,7 +1822,7 @@ class DownloadController(
                 put(MediaStore.Downloads.MIME_TYPE, mime)
                 put(
                     MediaStore.Downloads.RELATIVE_PATH,
-                    Environment.DIRECTORY_DOWNLOADS + "/صائد الفيديو",
+                    LIBRARY_RELATIVE_PATH,
                 )
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
