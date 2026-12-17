@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
-    <application android:label="صائد الفيديو" android:extractNativeLibs="true" android:supportsRtl="true" android:theme="@android:style/Theme.Material.NoActionBar">
+    <application android:label="صائد الفيديو" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:extractNativeLibs="true" android:supportsRtl="true" android:theme="@android:style/Theme.Material.NoActionBar">
         <!-- singleTask: sharing a second link while a download runs must reuse
              this instance (onNewIntent) instead of opening a second screen
              with its own ViewModel/controller and a parallel download. -->
