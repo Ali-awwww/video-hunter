@@ -1,3 +1,5 @@
+import java.io.File
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -35,9 +37,21 @@ android {
                 it.maxHeapSize = "2g"
                 it.testLogging { showStandardStreams = true; exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
                 it.systemProperty("screenshots", System.getProperty("screenshots") ?: "true")
-                it.systemProperty("robolectric.offline", "true")
-                it.systemProperty("robolectric.dependency.repo.id", "local")
-                it.systemProperty("robolectric.dependency.repo.url", "file:///home/hatch/workspace/tools/maven-cache/")
+                // Robolectric downloads its android-all runtime at test time.
+                // Use a local offline repository only when one is actually
+                // available: an explicit ROBOLECTRIC_DEPENDENCY_REPO_URL, or
+                // the prefetched cache under ~/workspace/tools/maven-cache on
+                // the development VM. Elsewhere (CI, other machines) leave
+                // Robolectric's defaults so it downloads from Maven Central.
+                val robolectricRepoUrl = System.getenv("ROBOLECTRIC_DEPENDENCY_REPO_URL")
+                    ?: File(System.getProperty("user.home"), "workspace/tools/maven-cache")
+                        .takeIf { dir -> dir.isDirectory }
+                        ?.let { dir -> dir.toURI().toString() }
+                if (robolectricRepoUrl != null) {
+                    it.systemProperty("robolectric.offline", "true")
+                    it.systemProperty("robolectric.dependency.repo.id", "local")
+                    it.systemProperty("robolectric.dependency.repo.url", robolectricRepoUrl)
+                }
             }
         }
     }
