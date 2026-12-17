@@ -12,6 +12,7 @@ import android.content.pm.ActivityInfo
 import android.widget.VideoView
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -567,6 +568,16 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
             else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
 
+    // System back must never finish the activity from inside the player:
+    // in fullscreen it only exits fullscreen (LaunchedEffect above then
+    // restores the orientation), otherwise it returns home like «عودة».
+    BackHandler {
+        when (playerBackAction(fullscreen)) {
+            PlayerBackAction.ExitFullscreen -> fullscreen = false
+            PlayerBackAction.GoHome -> onBack()
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             videoView?.stopPlayback()
@@ -624,8 +635,12 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
                     videoView = this
                 }
             },
+            // Fullscreen: the video takes whatever height remains after
+            // the slider, time and buttons, so the controls always stay
+            // on screen in landscape instead of sliding off under a fixed
+            // 320dp video. Windowed keeps its fixed 240dp height.
             modifier = Modifier.fillMaxWidth()
-                .height(if (fullscreen) 320.dp else 240.dp)
+                .then(if (fullscreen) Modifier.weight(1f) else Modifier.height(240.dp))
                 .semantics { contentDescription = "مشغل الفيديو" },
         )
         Spacer(Modifier.height(12.dp))
@@ -1058,6 +1073,16 @@ val DownloadedVideoSaver = listSaver<DownloadedVideo?, Any>(
     save = { encodeDownloadedVideo(it) },
     restore = { decodeDownloadedVideo(it) },
 )
+
+/** What system back does inside the player. Pure for tests. */
+enum class PlayerBackAction { ExitFullscreen, GoHome }
+
+/**
+ * Back in fullscreen only leaves fullscreen; back windowed returns home.
+ * It never finishes the activity. Pure for tests.
+ */
+fun playerBackAction(fullscreen: Boolean): PlayerBackAction =
+    if (fullscreen) PlayerBackAction.ExitFullscreen else PlayerBackAction.GoHome
 
 /** Where a recreated player resumes. Pure for tests. */
 data class PlayerResume(val seekToMs: Int, val shouldPlay: Boolean)
