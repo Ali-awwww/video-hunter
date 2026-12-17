@@ -49,6 +49,17 @@ class LibraryRefreshTest {
     }
 
     @Test
+    fun librarySelectionExcludesPendingRows() {
+        // saveToDownloads inserts IS_PENDING=1 and clears it only after
+        // the copy completes; a pending row is a partial file and must
+        // not appear in the library, so the selection itself requires
+        // is_pending = 0 (MediaStore.Downloads.IS_PENDING).
+        val (selection, _) = librarySelection()
+        assertTrue(selection.contains("is_pending = 0"))
+        assertTrue(!selection.contains("is_pending = 1"))
+    }
+
+    @Test
     fun libraryPathMatchesOnlyOurExactFolder() {
         // Our own folder, with or without the trailing slash MediaStore
         // may keep, stays in the library.

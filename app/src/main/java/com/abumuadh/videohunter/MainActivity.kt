@@ -1316,11 +1316,16 @@ fun isLibraryPath(path: String): Boolean =
  * Selection restricting the library query to our folder in MediaStore
  * itself, instead of fetching every download and filtering in Kotlin.
  * Exact-path equality, not LIKE containment, so look-alike folders whose
- * name contains ours are excluded by the query itself.
+ * name contains ours are excluded by the query itself. IS_PENDING must
+ * be 0: saveToDownloads inserts the row pending and clears it only after
+ * the copy completes, so a pending row is a partial file (still being
+ * written, or left behind if the app was killed mid-copy) and must
+ * never appear in «فيديوهاتي المنزّلة» as playable.
  */
 fun librarySelection(): Pair<String, Array<String>> =
     "(${MediaStore.Downloads.RELATIVE_PATH} = ? OR " +
-        "${MediaStore.Downloads.RELATIVE_PATH} = ?)" to
+        "${MediaStore.Downloads.RELATIVE_PATH} = ?) AND " +
+        "${MediaStore.Downloads.IS_PENDING} = 0" to
         arrayOf(LIBRARY_RELATIVE_PATH, "$LIBRARY_RELATIVE_PATH/")
 
 /**
