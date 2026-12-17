@@ -30,15 +30,37 @@ class QualityOptionsTest {
         assertTrue(options[1].detail.contains("60 إطار"))
         assertEquals("bv*[height<=720]+ba/b[height<=720]/b", options[2].selector)
         assertTrue(options.last().audioOnly)
-        assertEquals("ba/b", options.last().selector)
+        // Separate audio format exists: shown, with a purely audio selector.
+        assertEquals("ba", options.last().selector)
+    }
+
+    @Test
+    fun mergedOnlyFormatsHideAudioOnly() {
+        // Only combined audio+video formats: no separate audio track, so
+        // «صوت فقط» must not appear (ba/b would silently pick full video).
+        val merged = VideoMeta(
+            "t", "p", 60,
+            listOf(
+                FormatInfo(height = 720, width = 1280, sizeBytes = 20_000_000, hasVideo = true, hasAudio = true, ext = "mp4"),
+                FormatInfo(height = 360, width = 640, sizeBytes = 8_000_000, hasVideo = true, hasAudio = true, ext = "mp4"),
+            ),
+        )
+        val options = buildQualityOptions(merged)
+        assertEquals(listOf("أفضل جودة تلقائيًا", "720p", "360p"), options.map { it.label })
+        assertTrue(options.none { it.audioOnly })
+        assertTrue(options.none { it.selector == "ba" || it.selector == "ba/b" })
     }
 
     @Test
     fun noFormatsStillOffersBestAndAudio() {
         val options = buildQualityOptions(null)
         assertEquals(listOf("أفضل جودة تلقائيًا", "صوت فقط"), options.map { it.label })
+        // Unknown formats: audio-only stays, but selects ba alone so it
+        // fails honestly instead of downloading a full video.
+        assertEquals("ba", options.last().selector)
         val empty = buildQualityOptions(VideoMeta("t", "p", 1, emptyList()))
         assertEquals(2, empty.size)
+        assertEquals("ba", empty.last().selector)
     }
 
     @Test

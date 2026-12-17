@@ -960,7 +960,9 @@ fun formatSize(bytes: Long): String? = when {
  * Quality rows from the real formats: best-automatic first, then one row
  * per distinct height (highest to lowest, size estimated including the
  * audio track when the video format carries none), then audio-only.
- * No formats (some platforms) still yields best + audio-only.
+ * Audio-only appears only when a separate audio format exists, or when
+ * formats are unknown (some platforms) — and always selects `ba` alone,
+ * never `ba/b`, so it can never fall back to a full video file.
  */
 fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
     val formats = meta?.formats.orEmpty()
@@ -988,12 +990,15 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
                 selector = "bv*[height<=$height]+ba/b[height<=$height]/b",
             )
         }
-    options += QualityOption(
-        label = "صوت فقط",
-        detail = formatSize(bestAudioSize)?.let { "نحو $it" } ?: "ملف صوتي خفيف",
-        selector = "ba/b",
-        audioOnly = true,
-    )
+    val hasSeparateAudio = formats.any { !it.hasVideo && it.hasAudio }
+    if (formats.isEmpty() || hasSeparateAudio) {
+        options += QualityOption(
+            label = "صوت فقط",
+            detail = formatSize(bestAudioSize)?.let { "نحو $it" } ?: "ملف صوتي خفيف",
+            selector = "ba",
+            audioOnly = true,
+        )
+    }
     return options
 }
 
