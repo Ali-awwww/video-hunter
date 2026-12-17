@@ -46,6 +46,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.Slider
@@ -80,6 +81,9 @@ import java.net.URL
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val Emerald = Color(0xFF00C896)
 private val Background = Color(0xFF0E1116)
@@ -281,10 +285,26 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
         mutableStateOf<DownloadedVideo?>(null)
     }
     var downloads by remember { mutableStateOf<List<DownloadedVideo>>(emptyList()) }
+    var libraryLoading by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    // The MediaStore query and fallback listFiles run on IO so entering
+    // the screen or tapping refresh never freezes the UI, however many
+    // downloads exist. One refresh at a time; the button shows it.
+    fun refreshLibrary() {
+        if (libraryLoading) return
+        libraryLoading = true
+        scope.launch {
+            try {
+                downloads = loadLibrary { queryDownloads(context) }
+            } finally {
+                libraryLoading = false
+            }
+        }
+    }
     // Refresh the library on entry and after each completed download.
     LaunchedEffect(state.phase) {
         if (state.phase == Phase.DONE || state.phase == Phase.IDLE) {
-            downloads = queryDownloads(context)
+            refreshLibrary()
         }
     }
     playing?.let { video ->
@@ -387,9 +407,10 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
         Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
             Text("فيديوهاتي المنزّلة", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
             OutlinedButton(
-                onClick = { downloads = queryDownloads(context) },
+                onClick = { refreshLibrary() },
+                enabled = !libraryLoading,
                 shape = RoundedCornerShape(12.dp),
-            ) { Text("تحديث") }
+            ) { Text(if (libraryLoading) "جارٍ التحديث…" else "تحديث") }
         }
         Spacer(Modifier.height(8.dp))
         if (downloads.isEmpty()) {
@@ -1153,6 +1174,19 @@ fun mergeDownloads(
  * MediaStore fails, so a fallback-saved download does not vanish from
  * «فيديوهاتي المنزّلة» after a refresh.
  */
+/**
+ * Selection restricting the library query to our folder in MediaStore
+ * itself, instead of fetching every download and filtering in Kotlin.
+ */
+fun librarySelection(): Pair<String, Array<String>> =
+    "${MediaStore.Downloads.RELATIVE_PATH} LIKE ?" to arrayOf("%صائد الفيديو%")
+
+/**
+ * Runs the library query on Dispatchers.IO so refreshing «فيديوهاتي
+ * المنزّلة» never blocks the UI thread, however many downloads exist.
+ */
+suspend fun <T> loadLibrary(query: () -> T): T = withContext(Dispatchers.IO) { query() }
+
 fun queryDownloads(context: Context): List<DownloadedVideo> {
     val mediaStore = runCatching {
         val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
@@ -1164,7 +1198,10 @@ fun queryDownloads(context: Context): List<DownloadedVideo> {
             MediaStore.Downloads.RELATIVE_PATH,
         )
         val items = mutableListOf<DownloadedVideo>()
-        context.contentResolver.query(collection, projection, null, null, null)?.use { c ->
+        // Restrict in the selection itself so MediaStore returns only our
+        // folder's rows instead of every download on the device.
+        val (selection, selectionArgs) = librarySelection()
+        context.contentResolver.query(collection, projection, selection, selectionArgs, null)?.use { c ->
             val idI = c.getColumnIndexOrThrow(MediaStore.Downloads._ID)
             val nameI = c.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME)
             val sizeI = c.getColumnIndexOrThrow(MediaStore.Downloads.SIZE)
