@@ -92,12 +92,16 @@ private val Muted = Color(0xFF9AA4B2)
 
 enum class Phase { IDLE, PREPARING, FETCHING_INFO, CHOOSING_QUALITY, DOWNLOADING, SAVING, DONE, FAILED, CANCELLED }
 
+/** Which part of a (possibly two-file) download is running right now. */
+enum class DownloadStage { DOWNLOADING, VIDEO, AUDIO, MERGING }
+
 data class DownloadUiState(
     val phase: Phase = Phase.IDLE,
     val title: String? = null,
     val platform: String? = null,
     val durationSec: Int = 0,
     val progress: Float = 0f,
+    val stage: DownloadStage? = null,
     val etaSec: Long = -1,
     val speed: String? = null,
     val message: String? = null,
@@ -504,7 +508,13 @@ private fun StatusCard(
                         state.speed?.let { "السرعة $it" },
                         if (state.etaSec >= 0) "المتبقي ${formatDuration(state.etaSec)}" else null,
                     ).joinToString(" • ")
-                    Text("جارٍ التنزيل… $parts", color = Color.White)
+                    val stageText = when (state.stage) {
+                        DownloadStage.VIDEO -> "جارٍ تنزيل الفيديو…"
+                        DownloadStage.AUDIO -> "جارٍ تنزيل الصوت…"
+                        DownloadStage.MERGING -> "جارٍ الدمج…"
+                        else -> "جارٍ التنزيل…"
+                    }
+                    Text("$stageText $parts", color = Color.White)
                 }
                 Phase.SAVING -> Text("اكتمل التنزيل، جارٍ الحفظ في التنزيلات…", color = Color.White)
                 Phase.DONE -> Text(state.message ?: "تم التنزيل بنجاح ✅", color = Emerald, fontWeight = FontWeight.Bold)
@@ -1306,6 +1316,134 @@ fun queryDownloads(context: Context): List<DownloadedVideo> {
 }
 
 /**
+ * Turns yt-dlp's per-file progress callbacks into one total, monotonic
+ * progress for the whole download.
+ *
+ * A `bv*+ba` selector downloads two files back to back, and each callback
+ * reports only the current file's percentage: written to the UI as-is, the
+ * bar reached ~100% at the end of the video file, dropped near zero when
+ * the audio file started, then sat at "جارٍ التنزيل ٪100" through the
+ * FFmpeg merge with no label. This aggregator instead:
+ * - aggregates downloaded bytes across files (total sizes parsed from the
+ *   yt-dlp line), reserving an estimate for a not-yet-seen audio file so
+ *   the video file alone cannot claim the whole bar;
+ * - falls back to equal weight per file when no sizes are reported;
+ * - never lets the displayed value drop (peak clamp), whatever the
+ *   estimates do;
+ * - names the stage (video file, audio file, or the merge), detected
+ *   from `Destination:` lines and the `[Merger]` line.
+ * Progress is capped at 99% while downloading/merging; 100% belongs to
+ * the saving phase that follows.
+ */
+internal class DownloadProgressAggregator(
+    private val expectedFiles: Int,
+    private val audioOnly: Boolean = false,
+) {
+    data class Update(val progress: Float, val stage: DownloadStage)
+
+    private var fileIndex = 0
+    private var lastDestination: String? = null
+    private var lastRaw = 0f
+    private val fileTotals = mutableMapOf<Int, Double>()
+    private val fileDownloaded = mutableMapOf<Int, Double>()
+    private var peak = 0f
+    private var merging = false
+
+    fun initialStage(): DownloadStage = stage()
+
+    fun onCallback(rawProgress: Float, line: String): Update {
+        if (line.contains("[Merger]") || line.contains("Merging formats")) {
+            merging = true
+            peak = maxOf(peak, 0.99f)
+            return Update(peak, DownloadStage.MERGING)
+        }
+        if (merging) return Update(peak, DownloadStage.MERGING)
+
+        val destination = DESTINATION_REGEX.find(line)?.groupValues?.get(1)?.trim()
+        if (destination != null) {
+            // A different destination after the first is the next file
+            // (the audio track); the same name again is a retry/resume of
+            // the current file and must not advance the stage.
+            if (lastDestination != null && destination != lastDestination &&
+                fileIndex < expectedFiles - 1
+            ) {
+                completeCurrentFile()
+                fileIndex++
+            }
+            lastDestination = destination
+            lastRaw = 0f
+            return Update(peak, stage())
+        }
+
+        val raw = rawProgress.coerceIn(0f, 1f)
+        // No Destination line seen (some extractors): a sharp drop after a
+        // near-complete file is the next file starting.
+        if (fileIndex < expectedFiles - 1 && lastRaw > 0.9f && raw < lastRaw - 0.5f) {
+            completeCurrentFile()
+            fileIndex++
+        }
+        lastRaw = raw
+        parseTotalBytes(line)?.let { total ->
+            fileTotals[fileIndex] = total
+            fileDownloaded[fileIndex] = total * raw
+        }
+        peak = maxOf(peak, compute()).coerceAtMost(0.99f)
+        return Update(peak, stage())
+    }
+
+    private fun completeCurrentFile() {
+        fileTotals[fileIndex]?.let { fileDownloaded[fileIndex] = it }
+    }
+
+    private fun stage(): DownloadStage = when {
+        merging -> DownloadStage.MERGING
+        audioOnly -> DownloadStage.AUDIO
+        expectedFiles > 1 && fileIndex == 0 -> DownloadStage.VIDEO
+        expectedFiles > 1 -> DownloadStage.AUDIO
+        else -> DownloadStage.DOWNLOADING
+    }
+
+    private fun compute(): Float {
+        val knownTotal = fileTotals.values.sum()
+        if (knownTotal > 0) {
+            var total = knownTotal
+            // Reserve an estimate for file(s) not seen yet (the audio
+            // track is roughly a tenth of the video) so the first file
+            // finishing does not read as the whole download finishing.
+            val unseen = expectedFiles - fileTotals.size
+            if (unseen > 0) total += knownTotal * 0.10 * unseen
+            return (fileDownloaded.values.sum() / total).toFloat().coerceIn(0f, 0.99f)
+        }
+        // No sizes reported: equal weight per file.
+        return ((fileIndex + lastRaw) / expectedFiles).coerceIn(0f, 0.99f)
+    }
+
+    companion object {
+        private val DESTINATION_REGEX = Regex("""Destination:\s*(.+)$""")
+        private val TOTAL_REGEX = Regex("""of\s+~?\s*([\d.]+)\s*([KMGT]?i?B)\b""")
+
+        /** Total size from a yt-dlp progress line, e.g. "45.0% of 10.00MiB". */
+        internal fun parseTotalBytes(line: String): Double? {
+            val match = TOTAL_REGEX.find(line) ?: return null
+            val value = match.groupValues[1].toDoubleOrNull() ?: return null
+            val multiplier = when (match.groupValues[2]) {
+                "B" -> 1.0
+                "KiB" -> 1024.0
+                "MiB" -> 1024.0 * 1024
+                "GiB" -> 1024.0 * 1024 * 1024
+                "TiB" -> 1024.0 * 1024 * 1024 * 1024
+                "KB" -> 1e3
+                "MB" -> 1e6
+                "GB" -> 1e9
+                "TB" -> 1e12
+                else -> return null
+            }
+            return value * multiplier
+        }
+    }
+}
+
+/**
  * Engine seam: every operation takes the process id so it can be killed.
  * getInfo() in youtubedl-android has no process-id overload, so info is
  * fetched through execute(--dump-single-json) with the same id and a
@@ -1314,7 +1452,7 @@ fun queryDownloads(context: Context): List<DownloadedVideo> {
 interface DownloadEngine {
     fun init(): Boolean
     fun fetchInfo(url: String, processId: String): VideoMeta?
-    fun download(url: String, processId: String, workDir: File, formatSelector: String, onProgress: (Float, Long, String?) -> Unit)
+    fun download(url: String, processId: String, workDir: File, formatSelector: String, onProgress: (Float, Long, String?, String) -> Unit)
     fun cancel(processId: String)
 }
 
@@ -1331,7 +1469,7 @@ class RealDownloadEngine(private val context: Context) : DownloadEngine {
         return parseInfoJson(response.out)
     }
 
-    override fun download(url: String, processId: String, workDir: File, formatSelector: String, onProgress: (Float, Long, String?) -> Unit) {
+    override fun download(url: String, processId: String, workDir: File, formatSelector: String, onProgress: (Float, Long, String?, String) -> Unit) {
         val request = YoutubeDLRequest(url)
             .addOption("--no-playlist")
             .addOption("-f", formatSelector)
@@ -1341,7 +1479,7 @@ class RealDownloadEngine(private val context: Context) : DownloadEngine {
             .addOption("-o", File(workDir, "%(title).120B [%(id)s].%(ext)s").absolutePath)
         YoutubeDL.getInstance().execute(request, processId) { progress, etaSeconds, line ->
             val speed = Regex("""at\s+(\S+/s)""").find(line)?.groupValues?.get(1)
-            onProgress((progress / 100f).coerceIn(0f, 1f), etaSeconds, speed)
+            onProgress((progress / 100f).coerceIn(0f, 1f), etaSeconds, speed, line)
         }
     }
 
@@ -1543,14 +1681,29 @@ class DownloadController(
         val workDir = (workDirProvider?.invoke(id)
             ?: File(context!!.cacheDir, "downloads/$id")).apply { mkdirs() }
         try {
-            state = state.copy(phase = Phase.DOWNLOADING, progress = 0f)
+            // A `bv*+ba` selector is two files then a merge; aggregate
+            // their per-file callbacks into one monotonic total with a
+            // named stage instead of showing each file's percentage as
+            // the whole download's (bar near 100%, drop to near zero for
+            // the audio file, then unlabeled merging at 100%).
+            val progressAggregator = DownloadProgressAggregator(
+                expectedFiles = if ('+' in chosen.selector) 2 else 1,
+                audioOnly = chosen.audioOnly,
+            )
+            state = state.copy(
+                phase = Phase.DOWNLOADING,
+                progress = 0f,
+                stage = progressAggregator.initialStage(),
+            )
             emit(state)
-            engine.download(url, id, workDir, chosen.selector) { progress, etaSeconds, speed ->
+            engine.download(url, id, workDir, chosen.selector) { progress, etaSeconds, speed, line ->
+                val update = progressAggregator.onCallback(progress, line)
                 state = state.copy(
                     phase = Phase.DOWNLOADING,
-                    progress = progress,
-                    etaSec = etaSeconds,
-                    speed = speed ?: state.speed,
+                    progress = update.progress,
+                    stage = update.stage,
+                    etaSec = if (update.stage == DownloadStage.MERGING) -1 else etaSeconds,
+                    speed = if (update.stage == DownloadStage.MERGING) null else speed ?: state.speed,
                 )
                 emit(state)
             }
@@ -1565,7 +1718,7 @@ class DownloadController(
                 emit(state.copy(phase = Phase.FAILED, message = "انتهى التنزيل دون ملف. قد يكون الرابط غير مدعوم أو المحتوى محميًا."))
                 return
             }
-            state = state.copy(phase = Phase.SAVING, progress = 1f)
+            state = state.copy(phase = Phase.SAVING, progress = 1f, stage = null)
             emit(state)
             // Cancel stays live during SAVING: the copy checks it per chunk,
             // and a cancel landing after publishing deletes the published

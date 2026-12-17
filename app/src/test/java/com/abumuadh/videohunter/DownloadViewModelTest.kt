@@ -45,7 +45,7 @@ class DownloadViewModelTest {
 
         override fun download(
             url: String, processId: String, workDir: File, formatSelector: String,
-            onProgress: (Float, Long, String?) -> Unit,
+            onProgress: (Float, Long, String?, String) -> Unit,
         ) = Unit
 
         override fun cancel(processId: String) {
@@ -176,10 +176,10 @@ class DownloadViewModelTest {
         override fun fetchInfo(url: String, processId: String): VideoMeta? = null
         override fun download(
             url: String, processId: String, workDir: File, formatSelector: String,
-            onProgress: (Float, Long, String?) -> Unit,
+            onProgress: (Float, Long, String?, String) -> Unit,
         ) {
             File(workDir, "video.mp4").writeBytes(ByteArray(1024) { 1 })
-            onProgress(1f, 0, null)
+            onProgress(1f, 0, null, "")
         }
         override fun cancel(processId: String) = Unit
     }
