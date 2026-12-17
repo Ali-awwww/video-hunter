@@ -1,8 +1,13 @@
 package com.abumuadh.videohunter
 
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UrlValidationTest {
@@ -98,6 +103,53 @@ class UrlValidationTest {
             302 to "https://example.com/v"
         })
     }
+    /**
+     * Regression (كونان المراجع): a hostile server told the probe apart
+     * from yt-dlp — HEAD, or a User-Agent naming the app, got 200 with no
+     * redirect while the real GET was redirected into the LAN. The probe
+     * is now a Range GET with a generic User-Agent, so this server's GET
+     * redirect to a local address must be seen and refused.
+     */
+    @Test fun probeCannotBeToldApartFromRealGet() {
+        val seen = AtomicReference<String>()
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val thread = Thread {
+            server.accept().use { socket ->
+                val reader = socket.getInputStream().bufferedReader()
+                val request = StringBuilder()
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isEmpty()) break
+                    request.append(line).append('\n')
+                }
+                seen.set(request.toString())
+                val method = request.lineSequence().first().substringBefore(' ')
+                val namesApp = request.contains("VideoHunter")
+                val response = if (method == "HEAD" || namesApp) {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 302 Found\r\nLocation: http://192.168.1.1/admin\r\n" +
+                        "Content-Length: 0\r\nConnection: close\r\n\r\n"
+                }
+                socket.getOutputStream().write(response.toByteArray())
+                socket.getOutputStream().flush()
+            }
+        }
+        thread.isDaemon = true
+        thread.start()
+        try {
+            val error = checkRedirectChain("http://127.0.0.1:${server.localPort}/v")
+            assertNotNull(error)
+        } finally {
+            server.close()
+            thread.join(5_000)
+        }
+        val request = seen.get()
+        assertTrue(request.startsWith("GET "))
+        assertTrue(request.contains("Range: bytes=0-0"))
+        assertFalse(request.contains("VideoHunter"))
+    }
+
     @Test fun formatsDuration() {
         assertEquals("1:05", formatDuration(65))
         assertEquals("1:01:01", formatDuration(3661))

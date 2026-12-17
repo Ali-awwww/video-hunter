@@ -861,7 +861,7 @@ internal fun isNonPublicIpv6(host: String): Boolean {
  * would follow redirects into the LAN unchecked) and returns an Arabic
  * error when any hop lands on, or resolves to, a non-public address.
  * Best effort: a hop
- * that cannot be probed (offline, HEAD refused, timeout) does not block
+ * that cannot be probed (offline, probe refused, timeout) does not block
  * the download, it just leaves that hop to yt-dlp as before.
  */
 internal fun checkRedirectChain(
@@ -911,25 +911,31 @@ internal fun isNonPublicResolved(bytes: ByteArray): Boolean = when (bytes.size) 
     else -> true
 }
 
-/** One redirect probe: status code and Location header, body never read. */
-private fun probeRedirect(url: String): Pair<Int, String?> {
-    fun request(method: String): Pair<Int, String?> {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        try {
-            conn.instanceFollowRedirects = false
-            conn.requestMethod = method
-            conn.connectTimeout = 5_000
-            conn.readTimeout = 5_000
-            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) VideoHunter")
-            if (method == "GET") conn.setRequestProperty("Range", "bytes=0-0")
-            return conn.responseCode to conn.getHeaderField("Location")
-        } finally {
-            conn.disconnect()
-        }
+/**
+ * One redirect probe: status code and Location header, body never read.
+ * The probe must look like the request yt-dlp will make, or a hostile
+ * server can tell them apart: answer the probe 200 with no redirect and
+ * redirect yt-dlp into the LAN. So it is a real GET (Range-limited to one
+ * byte) from the start, never HEAD, with a generic browser User-Agent
+ * that does not name this app.
+ */
+internal fun probeRedirect(url: String): Pair<Int, String?> {
+    val conn = URL(url).openConnection() as HttpURLConnection
+    try {
+        conn.instanceFollowRedirects = false
+        conn.requestMethod = "GET"
+        conn.connectTimeout = 5_000
+        conn.readTimeout = 5_000
+        conn.setRequestProperty(
+            "User-Agent",
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36",
+        )
+        conn.setRequestProperty("Range", "bytes=0-0")
+        return conn.responseCode to conn.getHeaderField("Location")
+    } finally {
+        conn.disconnect()
     }
-    val head = request("HEAD")
-    // Some servers refuse HEAD but still redirect GET; only then spend a GET.
-    return if (head.first == 405 || head.first == 501) request("GET") else head
 }
 
 fun formatDuration(totalSec: Long): String {
