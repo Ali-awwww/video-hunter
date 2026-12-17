@@ -1006,7 +1006,10 @@ fun formatSize(bytes: Long): String? = when {
  * audio track when the video format carries none), then audio-only.
  * Audio-only appears only when a separate audio format exists, or when
  * formats are unknown (some platforms) — and always selects `ba` alone,
- * never `ba/b`, so it can never fall back to a full video file.
+ * never `ba/b`, so it can never fall back to a full video file. Height
+ * rows likewise cap every fallback at the chosen height, never a bare
+ * `/b`, so a height pick can never download above it; with no matching
+ * format the download fails clearly instead.
  */
 fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
     val formats = meta?.formats.orEmpty()
@@ -1031,7 +1034,11 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
             options += QualityOption(
                 label = "${height}p",
                 detail = detail,
-                selector = "bv*[height<=$height]+ba/b[height<=$height]/b",
+                // Every fallback stays capped at the chosen height: an
+                // unbounded trailing /b would silently download the best
+                // merged file (e.g. 1080p for a 720p pick) when no separate
+                // audio and no merged file exist at that height.
+                selector = "bv*[height<=$height]+ba/b[height<=$height]",
             )
         }
     val hasSeparateAudio = formats.any { !it.hasVideo && it.hasAudio }
@@ -1562,6 +1569,11 @@ internal fun friendlyError(e: Exception): String {
             "هذا المحتوى مقيد بالعمر ويتطلب حسابًا مسجلًا."
         "private" in raw || "login" in raw || "sign in" in raw || "cookies" in raw ->
             "هذا المحتوى خاص أو يتطلب تسجيل دخول، ولا يمكن تنزيله حاليًا."
+        // Before the unavailable branch: yt-dlp's "Requested format is not
+        // available" means the chosen quality has no matching format, not
+        // that the video itself is gone.
+        "requested format" in raw ->
+            "الجودة المختارة غير متاحة لهذا الفيديو. جرّب جودة أخرى أو «أفضل جودة تلقائيًا»."
         "unavailable" in raw || "not available" in raw || "removed" in raw || "404" in raw ->
             "الفيديو غير متاح: قد يكون محذوفًا أو مقيدًا في بلدك."
         "unable to download" in raw || "network" in raw || "timed out" in raw ||

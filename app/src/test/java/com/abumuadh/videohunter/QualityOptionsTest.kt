@@ -28,10 +28,30 @@ class QualityOptionsTest {
         // 1080p size includes the separate audio track (50MB + 3MB).
         assertTrue(options[1].detail.contains("53 ميغابايت"))
         assertTrue(options[1].detail.contains("60 إطار"))
-        assertEquals("bv*[height<=720]+ba/b[height<=720]/b", options[2].selector)
+        assertEquals("bv*[height<=720]+ba/b[height<=720]", options[2].selector)
         assertTrue(options.last().audioOnly)
         // Separate audio format exists: shown, with a purely audio selector.
         assertEquals("ba", options.last().selector)
+    }
+
+    @Test
+    fun everyHeightRowSelectorStaysCappedAtItsHeight() {
+        // Regression (Konan): the trailing unbounded /b let a 720p pick
+        // download a 1080p merged file when no separate audio and no merged
+        // file existed at 720p. Every fallback segment of a height row
+        // must carry that row's own height cap.
+        val options = buildQualityOptions(parseInfoJson(json))
+        val heightRows = options.filter { it.label.endsWith("p") }
+        assertEquals(listOf("1080p", "720p", "360p"), heightRows.map { it.label })
+        for (row in heightRows) {
+            val height = row.label.removeSuffix("p")
+            for (segment in row.selector.split("/")) {
+                assertTrue(
+                    "${row.label} segment '$segment' is not capped at $height",
+                    "[height<=$height]" in segment,
+                )
+            }
+        }
     }
 
     @Test

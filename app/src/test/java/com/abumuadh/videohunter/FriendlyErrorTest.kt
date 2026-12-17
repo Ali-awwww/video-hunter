@@ -34,6 +34,17 @@ class FriendlyErrorTest {
         )
     }
 
+    @Test fun requestedFormatUnavailableIsQualityErrorNotVideoGone() {
+        // Height-capped selectors fail with this yt-dlp wording when no
+        // format matches the chosen height; it must not read as the video
+        // being deleted or region-blocked.
+        val msg = friendlyError(
+            Exception("ERROR: [youtube] abc: Requested format is not available")
+        )
+        assertTrue(msg.contains("الجودة المختارة غير متاحة"))
+        assertFalse(msg.contains("محذوفًا"))
+    }
+
     @Test fun ageRestrictedAndAgeGatePhrasesAreAgeRestricted() {
         assertTrue(
             friendlyError(Exception("This video is age-restricted"))
