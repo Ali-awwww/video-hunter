@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.content.pm.ActivityInfo
+import android.media.MediaPlayer
 import android.widget.VideoView
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
@@ -580,6 +581,9 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
     // Guards the poll loop: before onPrepared the fresh VideoView reports
     // position 0, which must not overwrite the restored position.
     var prepared by remember { mutableStateOf(false) }
+    // Arabic playback-error message; non-null stops the controls below
+    // from pretending the file can still play.
+    var errorMessage by remember { mutableStateOf<String?>(null) }
 
     // Re-apply the restored fullscreen orientation after recreation; the
     // previous instance's onDispose reset it to UNSPECIFIED.
@@ -651,8 +655,23 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
                         if (resume.shouldPlay) start()
                         isPlaying = resume.shouldPlay
                         prepared = true
+                        errorMessage = null
                     }
                     setOnCompletionListener { isPlaying = false; resumePlaying = false }
+                    // Without this, an unsupported codec (some webm/opus)
+                    // or a deleted/corrupt file left prepared=false with
+                    // dead controls and only VideoView's default English
+                    // dialog. Returning true suppresses that dialog; the
+                    // Arabic message and «عودة» below replace it.
+                    setOnErrorListener { _, what, extra ->
+                        val error = playerErrorState(what, extra)
+                        errorMessage = error.message
+                        isPlaying = error.isPlaying
+                        resumePlaying = error.resumePlaying
+                        prepared = error.prepared
+                        stopPlayback()
+                        true
+                    }
                     videoView = this
                 }
             },
@@ -665,7 +684,19 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
                 .semantics { contentDescription = "مشغل الفيديو" },
         )
         Spacer(Modifier.height(12.dp))
+        errorMessage?.let { message ->
+            Text(message, color = Color(0xFFFFB4AB), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = onBack,
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Emerald, contentColor = Color(0xFF04241B)),
+                modifier = Modifier.semantics { contentDescription = "عودة من خطأ التشغيل" },
+            ) { Text("عودة", fontWeight = FontWeight.Bold) }
+            Spacer(Modifier.height(12.dp))
+        }
         Slider(
+            enabled = errorMessage == null,
             value = if (durationMs > 0) positionMs.toFloat() / durationMs else 0f,
             onValueChange = { fraction ->
                 if (durationMs > 0) {
@@ -683,6 +714,7 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(
+                enabled = errorMessage == null,
                 onClick = {
                     videoView?.let {
                         if (it.isPlaying) { it.pause(); isPlaying = false; resumePlaying = false }
@@ -1130,6 +1162,42 @@ fun playerResume(savedPositionMs: Int, wasPlaying: Boolean, durationMs: Int): Pl
     // At the very end there is nothing to resume playing.
     val atEnd = durationMs > 0 && seek >= durationMs
     return PlayerResume(seekToMs = seek, shouldPlay = wasPlaying && !atEnd)
+}
+
+/** Player state after a playback error. Pure for tests. */
+data class PlayerErrorState(
+    val message: String,
+    val isPlaying: Boolean,
+    val resumePlaying: Boolean,
+    val prepared: Boolean,
+)
+
+/**
+ * Maps a MediaPlayer error to the Arabic message shown instead of
+ * VideoView's default English dialog. Every error stops playback state:
+ * nothing is playing, nothing auto-resumes after recreation, and the
+ * poll loop must not revive position/controls for a dead file.
+ */
+fun playerErrorState(what: Int, extra: Int): PlayerErrorState {
+    val message = when {
+        extra == MediaPlayer.MEDIA_ERROR_UNSUPPORTED ||
+            extra == MediaPlayer.MEDIA_ERROR_MALFORMED ->
+            "تعذّر تشغيل هذا الملف: صيغته غير مدعومة في مشغّل الجهاز. جرّب تنزيله بجودة أو صيغة أخرى، أو احذفه من «فيديوهاتي المنزّلة»."
+        extra == MediaPlayer.MEDIA_ERROR_IO ->
+            "تعذّر تشغيل هذا الملف: يبدو أنه محذوف أو تالف أو لا يمكن الوصول إليه. احذفه من «فيديوهاتي المنزّلة» ونزّله مجددًا إن احتجته."
+        extra == MediaPlayer.MEDIA_ERROR_TIMED_OUT ->
+            "تعذّر تشغيل هذا الملف: انتهت مهلة القراءة. حاول مجددًا، وإن تكرر الخطأ فاحذف الملف ونزّله من جديد."
+        what == MediaPlayer.MEDIA_ERROR_SERVER_DIED ->
+            "توقف مشغّل الجهاز فجأة أثناء التشغيل. عودة ثم افتح الملف مجددًا."
+        else ->
+            "تعذّر تشغيل هذا الملف لسبب غير معروف. عودة وجرّب ملفًا آخر، أو احذفه ونزّله مجددًا."
+    }
+    return PlayerErrorState(
+        message = message,
+        isPlaying = false,
+        resumePlaying = false,
+        prepared = false,
+    )
 }
 
 /** Newest first, videos and audio only, no empty rows. Pure for tests. */
