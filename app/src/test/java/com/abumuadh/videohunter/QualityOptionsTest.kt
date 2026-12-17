@@ -55,6 +55,31 @@ class QualityOptionsTest {
     }
 
     @Test
+    fun portraitFormatsLabelledByShortSide() {
+        // Regression (Konan): a portrait 1080×1920 reel was labelled
+        // «1920p» and 720×1280 «1280p», implying a higher quality than
+        // real. The p-label is the short side; full dimensions stay in
+        // the detail and the selector keeps its height cap.
+        val portrait = VideoMeta(
+            "t", "p", 60,
+            listOf(
+                FormatInfo(height = 1920, width = 1080, fps = 30.0, sizeBytes = 40_000_000, hasVideo = true, hasAudio = false, ext = "mp4"),
+                FormatInfo(height = 1280, width = 720, fps = 30.0, sizeBytes = 18_000_000, hasVideo = true, hasAudio = false, ext = "mp4"),
+                FormatInfo(height = 854, width = 480, fps = 30.0, sizeBytes = 9_000_000, hasVideo = true, hasAudio = true, ext = "mp4"),
+            ),
+        )
+        val options = buildQualityOptions(portrait)
+        assertEquals(
+            listOf("أفضل جودة تلقائيًا", "1080p", "720p", "480p"),
+            options.map { it.label },
+        )
+        assertTrue(options[1].detail.contains("1080×1920"))
+        assertTrue(options[2].detail.contains("720×1280"))
+        assertEquals("bv*[height<=1920]+ba/b[height<=1920]", options[1].selector)
+        assertEquals("bv*[height<=1280]+ba/b[height<=1280]", options[2].selector)
+    }
+
+    @Test
     fun mergedOnlyFormatsHideAudioOnly() {
         // Only combined audio+video formats: no separate audio track, so
         // «صوت فقط» must not appear (ba/b would silently pick full video).

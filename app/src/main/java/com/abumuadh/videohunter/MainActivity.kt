@@ -1125,13 +1125,17 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
                 compareBy({ it.fps }, { it.sizeBytes }),
             ) ?: return@forEach
             val size = best.sizeBytes + if (best.hasAudio) 0 else bestAudioSize
+            // The p-label is the short side by convention: a portrait
+            // 1080×1920 reel is 1080p, not 1920p. Full dimensions stay in
+            // the detail line and the selector keeps its height cap.
+            val shortSide = if (best.width > 0) minOf(best.width, height) else height
             val detail = listOfNotNull(
                 if (best.width > 0) "${best.width}×$height" else null,
                 if (best.fps >= 50) "${best.fps.toInt()} إطار/ثانية" else null,
                 formatSize(size)?.let { "نحو $it" },
-            ).joinToString(" • ").ifBlank { "جودة ${height}p" }
+            ).joinToString(" • ").ifBlank { "جودة ${shortSide}p" }
             options += QualityOption(
-                label = "${height}p",
+                label = "${shortSide}p",
                 detail = detail,
                 // Every fallback stays capped at the chosen height: an
                 // unbounded trailing /b would silently download the best
