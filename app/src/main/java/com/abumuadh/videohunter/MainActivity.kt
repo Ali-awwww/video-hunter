@@ -1078,37 +1078,89 @@ fun sortDownloads(items: List<DownloadedVideo>): List<DownloadedVideo> =
     items.filter { it.name.isNotBlank() && it.sizeBytes > 0 }
         .sortedByDescending { it.modifiedSec }
 
-/** Own downloads from MediaStore (no storage permission for own files). */
-fun queryDownloads(context: Context): List<DownloadedVideo> = runCatching {
-    val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
-    val projection = arrayOf(
-        MediaStore.Downloads._ID,
-        MediaStore.Downloads.DISPLAY_NAME,
-        MediaStore.Downloads.SIZE,
-        MediaStore.Downloads.DATE_MODIFIED,
-        MediaStore.Downloads.RELATIVE_PATH,
-    )
-    val items = mutableListOf<DownloadedVideo>()
-    context.contentResolver.query(collection, projection, null, null, null)?.use { c ->
-        val idI = c.getColumnIndexOrThrow(MediaStore.Downloads._ID)
-        val nameI = c.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME)
-        val sizeI = c.getColumnIndexOrThrow(MediaStore.Downloads.SIZE)
-        val modI = c.getColumnIndexOrThrow(MediaStore.Downloads.DATE_MODIFIED)
-        val pathI = c.getColumnIndex(MediaStore.Downloads.RELATIVE_PATH)
-        while (c.moveToNext()) {
-            val path = if (pathI >= 0) c.getString(pathI) ?: "" else ""
-            if ("صائد الفيديو" !in path) continue
-            val uri = Uri.withAppendedPath(collection, c.getLong(idI).toString())
-            items += DownloadedVideo(
-                name = c.getString(nameI) ?: continue,
-                sizeBytes = c.getLong(sizeI),
-                modifiedSec = c.getLong(modI),
-                uri = uri.toString(),
+/**
+ * Downloads saved by the fallback path (app-specific folder) as library
+ * rows. Temp copies from an interrupted fallback save (.name.<rand>.part)
+ * are not finished downloads and stay hidden. Pure for tests; the caller
+ * supplies how a file becomes a playable uri.
+ */
+fun fallbackDownloads(files: List<File>, uriOf: (File) -> String): List<DownloadedVideo> =
+    files.filter { it.isFile && !it.name.startsWith(".") && !it.name.endsWith(".part") }
+        .map {
+            DownloadedVideo(
+                name = it.name,
+                sizeBytes = it.length(),
+                modifiedSec = it.lastModified() / 1000,
+                uri = uriOf(it),
             )
         }
-    }
-    sortDownloads(items)
-}.getOrDefault(emptyList())
+
+/**
+ * Library = MediaStore rows plus fallback-folder files. A fallback file
+ * identical in name and size to a MediaStore row is the same download
+ * seen twice, so the MediaStore row wins. Pure for tests.
+ */
+fun mergeDownloads(
+    mediaStore: List<DownloadedVideo>,
+    fallback: List<DownloadedVideo>,
+): List<DownloadedVideo> = sortDownloads(
+    mediaStore + fallback.filter { f ->
+        mediaStore.none { it.name == f.name && it.sizeBytes == f.sizeBytes }
+    },
+)
+
+/**
+ * Own downloads for the library: MediaStore (no storage permission for
+ * own files) plus the fallback folder saveToDownloads uses when
+ * MediaStore fails, so a fallback-saved download does not vanish from
+ * «فيديوهاتي المنزّلة» after a refresh.
+ */
+fun queryDownloads(context: Context): List<DownloadedVideo> {
+    val mediaStore = runCatching {
+        val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val projection = arrayOf(
+            MediaStore.Downloads._ID,
+            MediaStore.Downloads.DISPLAY_NAME,
+            MediaStore.Downloads.SIZE,
+            MediaStore.Downloads.DATE_MODIFIED,
+            MediaStore.Downloads.RELATIVE_PATH,
+        )
+        val items = mutableListOf<DownloadedVideo>()
+        context.contentResolver.query(collection, projection, null, null, null)?.use { c ->
+            val idI = c.getColumnIndexOrThrow(MediaStore.Downloads._ID)
+            val nameI = c.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME)
+            val sizeI = c.getColumnIndexOrThrow(MediaStore.Downloads.SIZE)
+            val modI = c.getColumnIndexOrThrow(MediaStore.Downloads.DATE_MODIFIED)
+            val pathI = c.getColumnIndex(MediaStore.Downloads.RELATIVE_PATH)
+            while (c.moveToNext()) {
+                val path = if (pathI >= 0) c.getString(pathI) ?: "" else ""
+                if ("صائد الفيديو" !in path) continue
+                val uri = Uri.withAppendedPath(collection, c.getLong(idI).toString())
+                items += DownloadedVideo(
+                    name = c.getString(nameI) ?: continue,
+                    sizeBytes = c.getLong(sizeI),
+                    modifiedSec = c.getLong(modI),
+                    uri = uri.toString(),
+                )
+            }
+        }
+        items
+    }.getOrDefault(emptyList())
+
+    val fallback = runCatching {
+        // Same two roots saveToDownloads falls back to, in the same order.
+        val roots = listOfNotNull(
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
+            context.filesDir,
+        ).distinctBy { it.absolutePath }
+        val files = roots.flatMap { root ->
+            File(root, "صائد الفيديو").listFiles()?.toList() ?: emptyList()
+        }
+        fallbackDownloads(files) { Uri.fromFile(it).toString() }
+    }.getOrDefault(emptyList())
+
+    return mergeDownloads(mediaStore, fallback)
+}
 
 /**
  * Engine seam: every operation takes the process id so it can be killed.
