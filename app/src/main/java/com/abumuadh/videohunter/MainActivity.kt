@@ -292,7 +292,10 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
         mutableStateOf<DownloadedVideo?>(null)
     }
     var downloads by remember { mutableStateOf<List<DownloadedVideo>>(emptyList()) }
-    var libraryLoading by remember { mutableStateOf(false) }
+    // Starts loading: the entry refresh below always runs, so the first
+    // frame must say «جارٍ التحميل» not «لا فيديوهات» for a full library.
+    var libraryLoading by remember { mutableStateOf(true) }
+    var libraryFailed by remember { mutableStateOf(false) }
     val libraryGate = remember { LibraryRefreshGate() }
     // Row awaiting delete confirmation, and the last delete failure to show.
     var pendingDelete by remember { mutableStateOf<DownloadedVideo?>(null) }
@@ -313,7 +316,16 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
             try {
                 var rerun = true
                 while (rerun) {
-                    downloads = loadLibrary { queryDownloads(context) }
+                    try {
+                        val result = loadLibrary { queryDownloads(context) }
+                        downloads = result.items
+                        libraryFailed = result.failed
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        // A failed query is an error state with retry,
+                        // never a silently empty library.
+                        libraryFailed = true
+                    }
                     rerun = libraryGate.finish()
                 }
             } finally {
@@ -434,9 +446,43 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
             ) { Text(if (libraryLoading) "جارٍ التحديث…" else "تحديث") }
         }
         Spacer(Modifier.height(8.dp))
-        if (downloads.isEmpty()) {
-            Text("لا فيديوهات منزّلة بعد. نزّل أول فيديو وسيظهر هنا للتشغيل.", color = Muted, fontSize = 13.sp)
-        } else {
+        // Three distinct list states: still loading, query failed (with
+        // retry), and truly empty after a successful query. A full
+        // library must never read «لا فيديوهات» while it loads, and a
+        // failed query must never masquerade as an empty library.
+        when (libraryListState(libraryLoading, libraryFailed, downloads.size)) {
+            LibraryListState.LOADING ->
+                Text("جارٍ تحميل فيديوهاتك المنزّلة…", color = Muted, fontSize = 13.sp)
+            LibraryListState.ERROR -> {
+                Text(
+                    "تعذّر تحميل قائمة الفيديوهات المنزّلة. تحقق ثم أعد المحاولة.",
+                    color = Color(0xFFFF8A80), fontSize = 13.sp,
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { refreshLibrary() },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.semantics { contentDescription = "إعادة محاولة تحميل المكتبة" },
+                ) { Text("إعادة المحاولة") }
+            }
+            LibraryListState.EMPTY ->
+                Text("لا فيديوهات منزّلة بعد. نزّل أول فيديو وسيظهر هنا للتشغيل.", color = Muted, fontSize = 13.sp)
+            LibraryListState.CONTENT -> {
+            if (libraryFailed) {
+                // Partial failure: show what loaded, but say so honestly.
+                Text(
+                    "تعذّر تحميل جزء من القائمة؛ قد تكون فيديوهات أخرى غير ظاهرة.",
+                    color = Color(0xFFFF8A80), fontSize = 13.sp,
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { refreshLibrary() },
+                    enabled = !libraryLoading,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.semantics { contentDescription = "إعادة محاولة تحميل المكتبة" },
+                ) { Text("إعادة المحاولة") }
+                Spacer(Modifier.height(8.dp))
+            }
             downloads.forEach { video ->
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
@@ -469,6 +515,7 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
                         }
                     }
                 }
+            }
             }
         }
         deleteError?.let { error ->
@@ -1436,7 +1483,43 @@ class LibraryRefreshGate {
     }
 }
 
-fun queryDownloads(context: Context): List<DownloadedVideo> {
+/** What the library list area shows. Pure for tests. */
+enum class LibraryListState { LOADING, ERROR, EMPTY, CONTENT }
+
+/**
+ * Loading and failure outrank emptiness: an empty list while the query
+ * runs is «جارٍ التحميل», after a failed query it is an error with
+ * retry, and only a successful query may call the library empty.
+ * Rows already on screen stay visible during a refresh or a partial
+ * failure instead of flashing away. Pure for tests.
+ */
+fun libraryListState(loading: Boolean, failed: Boolean, itemCount: Int): LibraryListState = when {
+    itemCount > 0 -> LibraryListState.CONTENT
+    loading -> LibraryListState.LOADING
+    failed -> LibraryListState.ERROR
+    else -> LibraryListState.EMPTY
+}
+
+/**
+ * Library query outcome: the rows found plus whether any source
+ * (MediaStore or the fallback folder) failed, so a failure is shown
+ * as an error instead of being swallowed into an empty list.
+ */
+data class LibraryQueryResult(val items: List<DownloadedVideo>, val failed: Boolean)
+
+/** Merges both library sources, keeping failure visible. Pure for tests. */
+fun combineLibraryResults(
+    mediaStore: Result<List<DownloadedVideo>>,
+    fallback: Result<List<DownloadedVideo>>,
+): LibraryQueryResult = LibraryQueryResult(
+    items = mergeDownloads(
+        mediaStore.getOrDefault(emptyList()),
+        fallback.getOrDefault(emptyList()),
+    ),
+    failed = mediaStore.isFailure || fallback.isFailure,
+)
+
+fun queryDownloads(context: Context): LibraryQueryResult {
     val mediaStore = runCatching {
         val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
         val projection = arrayOf(
@@ -1450,7 +1533,10 @@ fun queryDownloads(context: Context): List<DownloadedVideo> {
         // Restrict in the selection itself so MediaStore returns only our
         // folder's rows instead of every download on the device.
         val (selection, selectionArgs) = librarySelection()
-        context.contentResolver.query(collection, projection, selection, selectionArgs, null)?.use { c ->
+        // A null cursor is a failed query, not an empty library.
+        val cursor = context.contentResolver.query(collection, projection, selection, selectionArgs, null)
+            ?: error("MediaStore query returned no cursor")
+        cursor.use { c ->
             val idI = c.getColumnIndexOrThrow(MediaStore.Downloads._ID)
             val nameI = c.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME)
             val sizeI = c.getColumnIndexOrThrow(MediaStore.Downloads.SIZE)
@@ -1468,8 +1554,8 @@ fun queryDownloads(context: Context): List<DownloadedVideo> {
                 )
             }
         }
-        items
-    }.getOrDefault(emptyList())
+        items.toList()
+    }
 
     val fallback = runCatching {
         // Same two roots saveToDownloads falls back to, in the same order.
@@ -1478,12 +1564,15 @@ fun queryDownloads(context: Context): List<DownloadedVideo> {
             context.filesDir,
         ).distinctBy { it.absolutePath }
         val files = roots.flatMap { root ->
-            File(root, "صائد الفيديو").listFiles()?.toList() ?: emptyList()
+            val dir = File(root, "صائد الفيديو")
+            // Absent folder = no fallback downloads; an existing but
+            // unreadable folder is a failed query, not an empty one.
+            dir.listFiles()?.toList() ?: if (dir.exists()) error("fallback folder unreadable") else emptyList()
         }
         fallbackDownloads(files) { Uri.fromFile(it).toString() }
-    }.getOrDefault(emptyList())
+    }
 
-    return mergeDownloads(mediaStore, fallback)
+    return combineLibraryResults(mediaStore, fallback)
 }
 
 /**
