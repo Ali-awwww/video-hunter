@@ -5,7 +5,13 @@
         <!-- singleTask: sharing a second link while a download runs must reuse
              this instance (onNewIntent) instead of opening a second screen
              with its own ViewModel/controller and a parallel download. -->
-        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask">
+        <!-- configChanges: rotation (manual or via the player's fullscreen
+             button) must not recreate the activity, or the player state
+             held in composition would be lost mid-playback. Player state
+             is also rememberSaveable for recreations configChanges does
+             not cover (process death, theme/locale change). -->
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

@@ -45,6 +45,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.Slider
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.runtime.DisposableEffect
@@ -272,7 +274,11 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
     val context = LocalContext.current
     val url = viewModel.url
     val state = viewModel.state
-    var playing by remember { mutableStateOf<DownloadedVideo?>(null) }
+    // Saveable: an activity recreation (rotation not covered by
+    // configChanges, process death) must return to the player, not home.
+    var playing by rememberSaveable(stateSaver = DownloadedVideoSaver) {
+        mutableStateOf<DownloadedVideo?>(null)
+    }
     var downloads by remember { mutableStateOf<List<DownloadedVideo>>(emptyList()) }
     // Refresh the library on entry and after each completed download.
     LaunchedEffect(state.phase) {
@@ -541,9 +547,25 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
     val context = LocalContext.current
     var videoView by remember { mutableStateOf<VideoView?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
-    var positionMs by remember { mutableStateOf(0) }
+    // Saveable player state: recreation (fullscreen rotation on a build
+    // without configChanges, process death, theme change) restores the
+    // same video at the same position, still fullscreen, still playing
+    // if it was playing. resumePlaying starts true: first entry autoplays.
+    var positionMs by rememberSaveable { mutableStateOf(0) }
+    var resumePlaying by rememberSaveable { mutableStateOf(true) }
     var durationMs by remember { mutableStateOf(0) }
-    var fullscreen by remember { mutableStateOf(false) }
+    var fullscreen by rememberSaveable { mutableStateOf(false) }
+    // Guards the poll loop: before onPrepared the fresh VideoView reports
+    // position 0, which must not overwrite the restored position.
+    var prepared by remember { mutableStateOf(false) }
+
+    // Re-apply the restored fullscreen orientation after recreation; the
+    // previous instance's onDispose reset it to UNSPECIFIED.
+    LaunchedEffect(fullscreen) {
+        (context as? android.app.Activity)?.requestedOrientation =
+            if (fullscreen) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -564,10 +586,11 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
             remove = { runnable -> handler.removeCallbacks(runnable) },
             intervalMs = 500,
         ) {
-            videoView?.let {
+            if (prepared) videoView?.let {
                 positionMs = it.currentPosition
                 if (it.duration > 0) durationMs = it.duration
                 isPlaying = it.isPlaying
+                resumePlaying = it.isPlaying
             }
         }
         if (videoView != null) loop.start()
@@ -588,10 +611,16 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
                     setVideoURI(Uri.parse(video.uri))
                     setOnPreparedListener { mp ->
                         durationMs = mp.duration
-                        start()
-                        isPlaying = true
+                        // Resume where recreation interrupted us: same
+                        // position, playing only if it was playing.
+                        val resume = playerResume(positionMs, resumePlaying, mp.duration)
+                        if (resume.seekToMs > 0) seekTo(resume.seekToMs)
+                        positionMs = resume.seekToMs
+                        if (resume.shouldPlay) start()
+                        isPlaying = resume.shouldPlay
+                        prepared = true
                     }
-                    setOnCompletionListener { isPlaying = false }
+                    setOnCompletionListener { isPlaying = false; resumePlaying = false }
                     videoView = this
                 }
             },
@@ -620,8 +649,8 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
             Button(
                 onClick = {
                     videoView?.let {
-                        if (it.isPlaying) { it.pause(); isPlaying = false }
-                        else { it.start(); isPlaying = true }
+                        if (it.isPlaying) { it.pause(); isPlaying = false; resumePlaying = false }
+                        else { it.start(); isPlaying = true; resumePlaying = true }
                     }
                 },
                 shape = RoundedCornerShape(14.dp),
@@ -1009,6 +1038,40 @@ data class DownloadedVideo(
     val modifiedSec: Long,
     val uri: String,
 )
+
+/** Bundle-safe encoding of the playing video. Pure for tests. */
+fun encodeDownloadedVideo(video: DownloadedVideo?): List<Any> =
+    if (video == null) emptyList()
+    else listOf(video.name, video.sizeBytes, video.modifiedSec, video.uri)
+
+fun decodeDownloadedVideo(saved: List<Any>): DownloadedVideo? =
+    if (saved.size != 4) null
+    else DownloadedVideo(
+        name = saved[0] as String,
+        sizeBytes = (saved[1] as Number).toLong(),
+        modifiedSec = (saved[2] as Number).toLong(),
+        uri = saved[3] as String,
+    )
+
+/** rememberSaveable saver so recreation returns to the player, not home. */
+val DownloadedVideoSaver = listSaver<DownloadedVideo?, Any>(
+    save = { encodeDownloadedVideo(it) },
+    restore = { decodeDownloadedVideo(it) },
+)
+
+/** Where a recreated player resumes. Pure for tests. */
+data class PlayerResume(val seekToMs: Int, val shouldPlay: Boolean)
+
+fun playerResume(savedPositionMs: Int, wasPlaying: Boolean, durationMs: Int): PlayerResume {
+    val seek = when {
+        savedPositionMs <= 0 -> 0
+        durationMs > 0 -> savedPositionMs.coerceAtMost(durationMs)
+        else -> savedPositionMs
+    }
+    // At the very end there is nothing to resume playing.
+    val atEnd = durationMs > 0 && seek >= durationMs
+    return PlayerResume(seekToMs = seek, shouldPlay = wasPlaying && !atEnd)
+}
 
 /** Newest first, videos and audio only, no empty rows. Pure for tests. */
 fun sortDownloads(items: List<DownloadedVideo>): List<DownloadedVideo> =
