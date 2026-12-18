@@ -112,6 +112,41 @@ class QualityOptionsTest {
     }
 
     @Test
+    fun mixedOrientationsSortedByShortSideWithOrientationLabels() {
+        // Regression (Konan): rows were grouped and sorted by height while
+        // labelled by short side, so portrait 1080×1920 (1080p) sat above
+        // landscape 2560×1440 (1440p) and 720×1280 (720p) above 1920×1080
+        // (1080p), with the 1080p label repeated indistinguishably. Rows
+        // must run by short side descending, and rows sharing a label must
+        // name their orientation.
+        val meta = VideoMeta(
+            "t", "p", 60,
+            listOf(
+                FormatInfo(height = 1280, width = 720, fps = 30.0, sizeBytes = 18_000_000, hasVideo = true, hasAudio = false, ext = "mp4"),
+                FormatInfo(height = 1920, width = 1080, fps = 30.0, sizeBytes = 40_000_000, hasVideo = true, hasAudio = false, ext = "mp4"),
+                FormatInfo(height = 1080, width = 1920, fps = 30.0, sizeBytes = 45_000_000, hasVideo = true, hasAudio = false, ext = "mp4"),
+                FormatInfo(height = 1440, width = 2560, fps = 30.0, sizeBytes = 60_000_000, hasVideo = true, hasAudio = false, ext = "mp4"),
+            ),
+        )
+        val options = buildQualityOptions(meta)
+        assertEquals(
+            listOf("أفضل جودة تلقائيًا", "1440p", "1080p أفقي", "1080p عمودي", "720p"),
+            options.map { it.label },
+        )
+        // The distinguished rows still cap their own dimensions.
+        assertEquals(
+            "bv*[width<=1920][height<=1080]+ba/b[width<=1920][height<=1080]",
+            options[2].selector,
+        )
+        assertEquals(
+            "bv*[width<=1080][height<=1920]+ba/b[width<=1080][height<=1920]",
+            options[3].selector,
+        )
+        assertTrue(options[2].detail.contains("1920×1080"))
+        assertTrue(options[3].detail.contains("1080×1920"))
+    }
+
+    @Test
     fun mergedOnlyFormatsHideAudioOnly() {
         // Only combined audio+video formats: no separate audio track, so
         // «صوت فقط» must not appear (ba/b would silently pick full video).

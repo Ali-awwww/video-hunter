@@ -1226,8 +1226,11 @@ fun formatSize(bytes: Long): String? = when {
 
 /**
  * Quality rows from the real formats: best-automatic first, then one row
- * per distinct height (highest to lowest, size estimated including the
- * audio track when the video format carries none), then audio-only.
+ * per distinct height sorted by short side descending — the same side the
+ * p-label names, so mixed orientations stay in label order — with size
+ * estimated including the audio track when the video format carries
+ * none, then audio-only. Rows sharing a p-label (e.g. portrait and
+ * landscape 1080p) carry their orientation in the label.
  * Audio-only appears only when a separate audio format exists, or when
  * formats are unknown (some platforms) — and always selects `ba` alone,
  * never `ba/b`, so it can never fall back to a full video file. Height
@@ -1243,13 +1246,26 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
     val options = mutableListOf(
         QualityOption("أفضل جودة تلقائيًا", "أعلى جودة متاحة، ملف أكبر", "bv*+ba/b"),
     )
-    formats.filter { it.hasVideo && it.height > 0 }
+    // One representative format per distinct height, then rows sorted by
+    // SHORT side descending: sorting by height put a portrait 1080×1920
+    // row (labelled 1080p) above landscape 2560×1440 (1440p) and 720×1280
+    // (720p) above 1920×1080 (1080p), so labels ran out of order whenever
+    // orientations mixed. Ties break by long side, then width, so the
+    // order is deterministic.
+    fun shortSideOf(f: FormatInfo) = if (f.width > 0) minOf(f.width, f.height) else f.height
+    val representatives = formats.filter { it.hasVideo && it.height > 0 }
         .groupBy { it.height }
-        .toSortedMap(compareByDescending { it })
-        .forEach { (height, group) ->
-            val best = group.maxWithOrNull(
-                compareBy({ it.fps }, { it.sizeBytes }),
-            ) ?: return@forEach
+        .values
+        .mapNotNull { group -> group.maxWithOrNull(compareBy({ it.fps }, { it.sizeBytes })) }
+    val labelCounts = representatives.groupingBy { shortSideOf(it) }.eachCount()
+    representatives
+        .sortedWith(
+            compareByDescending<FormatInfo> { shortSideOf(it) }
+                .thenByDescending { maxOf(it.width, it.height) }
+                .thenByDescending { it.width },
+        )
+        .forEach { best ->
+            val height = best.height
             val size = best.sizeBytes + if (best.hasAudio) 0 else bestAudioSize
             // The p-label is the short side by convention: a portrait
             // 1080×1920 reel is 1080p, not 1920p. Full dimensions stay in
@@ -1265,8 +1281,18 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
                 if (best.fps >= 50) "${best.fps.toInt()} إطار/ثانية" else null,
                 formatSize(size)?.let { "نحو $it" },
             ).joinToString(" • ").ifBlank { "جودة ${shortSide}p" }
+            // When another row shares this p-label, name the orientation
+            // in the label itself so the two rows are told apart at a
+            // glance, not only by the dimensions in the detail line.
+            val orientation = when {
+                best.width <= 0 -> null
+                best.width < height -> "عمودي"
+                best.width > height -> "أفقي"
+                else -> "مربع"
+            }
             options += QualityOption(
-                label = "${shortSide}p",
+                label = if ((labelCounts[shortSide] ?: 0) > 1 && orientation != null)
+                    "${shortSide}p $orientation" else "${shortSide}p",
                 detail = detail,
                 // Every fallback stays capped at the chosen dimensions:
                 // an unbounded trailing /b would silently download the
