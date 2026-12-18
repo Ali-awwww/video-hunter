@@ -131,6 +131,15 @@ class MainActivity : ComponentActivity() {
         }
         setContent { VideoHunterApp(viewModel) }
         thread(name = "engine-init") { initEngine(applicationContext) }
+        // A process killed mid-download never runs the finally that
+        // deletes its cache work dir, so orphans would eat storage
+        // until the system purges the cache. Sweep them at startup;
+        // the running operation's dir (if any) is kept.
+        thread(name = "cache-sweep") {
+            DownloadController.sweepOrphanWorkDirs(
+                File(applicationContext.cacheDir, "downloads"),
+            )
+        }
     }
 
     /**
@@ -2309,6 +2318,26 @@ class DownloadController(
          * after cancel killed only the second process.
          */
         private val activeProcessId = AtomicReference<String?>(null)
+
+        /**
+         * Deletes every child of [downloadsDir] except the running
+         * operation's work dir. Children are listed before the active
+         * id is read: a download starting mid-sweep either has its
+         * dir listed and its id then read as active (kept), or creates
+         * its dir after the listing (never listed, never touched).
+         */
+        internal fun sweepOrphanWorkDirs(downloadsDir: File) {
+            sweepOrphanDownloadDirs(downloadsDir) { activeProcessId.get() }
+        }
+    }
+}
+
+/** See [DownloadController.sweepOrphanWorkDirs]; [activeId] is read after listing. */
+internal fun sweepOrphanDownloadDirs(downloadsDir: File, activeId: () -> String?) {
+    val children = downloadsDir.listFiles() ?: return
+    val keep = activeId()
+    for (child in children) {
+        if (child.name != keep) child.deleteRecursively()
     }
 }
 
