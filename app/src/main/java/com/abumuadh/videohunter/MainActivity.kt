@@ -747,6 +747,12 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
     // Guards the poll loop: before onPrepared the fresh VideoView reports
     // position 0, which must not overwrite the restored position.
     var prepared by remember { mutableStateOf(false) }
+    // True after natural completion until the user plays or seeks again.
+    // Guards the poll loop: a completed VideoView keeps reporting its
+    // end position and isPlaying=false, which would overwrite the
+    // reset-to-start saved state within one tick and reopen the video
+    // paused at the end instead of replaying it from the beginning.
+    var completed by remember { mutableStateOf(false) }
     // Arabic playback-error message; non-null stops the controls below
     // from pretending the file can still play.
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -788,7 +794,7 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
             remove = { runnable -> handler.removeCallbacks(runnable) },
             intervalMs = 500,
         ) {
-            if (prepared) videoView?.let {
+            if (prepared && !completed) videoView?.let {
                 positionMs = it.currentPosition
                 if (it.duration > 0) durationMs = it.duration
                 isPlaying = it.isPlaying
@@ -823,7 +829,16 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
                         prepared = true
                         errorMessage = null
                     }
-                    setOnCompletionListener { isPlaying = false; resumePlaying = false }
+                    // Finished: rewind the saved state so leaving and
+                    // reopening this video replays it from the start,
+                    // playing, instead of reopening paused at the end.
+                    // The slider shows 0:00 with «تشغيل» ready meanwhile.
+                    setOnCompletionListener {
+                        completed = true
+                        isPlaying = false
+                        positionMs = 0
+                        resumePlaying = true
+                    }
                     // Without this, an unsupported codec (some webm/opus)
                     // or a deleted/corrupt file left prepared=false with
                     // dead controls and only VideoView's default English
@@ -869,6 +884,7 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
                     val target = (fraction * durationMs).toInt()
                     videoView?.seekTo(target)
                     positionMs = target
+                    completed = false
                 }
             },
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = "شريط تقدم الفيديو" },
@@ -884,7 +900,7 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
                 onClick = {
                     videoView?.let {
                         if (it.isPlaying) { it.pause(); isPlaying = false; resumePlaying = false }
-                        else { it.start(); isPlaying = true; resumePlaying = true }
+                        else { it.start(); isPlaying = true; resumePlaying = true; completed = false }
                     }
                 },
                 shape = RoundedCornerShape(14.dp),
@@ -1435,14 +1451,16 @@ fun playerSaveableKey(uri: String, field: String): String = "player:$field:$uri"
 data class PlayerResume(val seekToMs: Int, val shouldPlay: Boolean)
 
 fun playerResume(savedPositionMs: Int, wasPlaying: Boolean, durationMs: Int): PlayerResume {
-    val seek = when {
-        savedPositionMs <= 0 -> 0
-        durationMs > 0 -> savedPositionMs.coerceAtMost(durationMs)
-        else -> savedPositionMs
+    // A finished video reopens from the beginning, playing: the saved
+    // end position (completion leaves positionMs at duration with
+    // resumePlaying=false) must not reopen paused on the last frame.
+    // Mid-video recreation is untouched: same position, playing only
+    // if it was playing.
+    if (durationMs > 0 && savedPositionMs >= durationMs) {
+        return PlayerResume(seekToMs = 0, shouldPlay = true)
     }
-    // At the very end there is nothing to resume playing.
-    val atEnd = durationMs > 0 && seek >= durationMs
-    return PlayerResume(seekToMs = seek, shouldPlay = wasPlaying && !atEnd)
+    val seek = if (savedPositionMs <= 0) 0 else savedPositionMs
+    return PlayerResume(seekToMs = seek, shouldPlay = wasPlaying)
 }
 
 /** Player state after a playback error. Pure for tests. */

@@ -75,9 +75,28 @@ class PlayerRestoreTest {
     }
 
     @Test
-    fun savedPositionBeyondDurationIsClampedAndDoesNotPlay() {
+    fun finishedVideoReopensFromBeginningPlaying() {
+        // Completion leaves the saved state at the end, not playing.
+        // Leaving and reopening the same video must replay it from the
+        // start instead of reopening paused on the last frame.
+        val resume = playerResume(savedPositionMs = 240_000, wasPlaying = false, durationMs = 240_000)
+        assertEquals(0, resume.seekToMs)
+        assertTrue(resume.shouldPlay)
+    }
+
+    @Test
+    fun savedPositionBeyondDurationRestartsFromBeginning() {
         val resume = playerResume(savedPositionMs = 999_000, wasPlaying = true, durationMs = 240_000)
-        assertEquals(240_000, resume.seekToMs)
+        assertEquals(0, resume.seekToMs)
+        assertTrue(resume.shouldPlay)
+    }
+
+    @Test
+    fun pausedJustBeforeEndStaysPausedAtSamePosition() {
+        // Only a truly finished video restarts: recreation mid-video,
+        // even near the end, keeps position and paused state.
+        val resume = playerResume(savedPositionMs = 239_000, wasPlaying = false, durationMs = 240_000)
+        assertEquals(239_000, resume.seekToMs)
         assertFalse(resume.shouldPlay)
     }
 }
