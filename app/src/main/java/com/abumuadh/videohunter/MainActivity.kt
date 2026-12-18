@@ -268,9 +268,30 @@ class DownloadViewModel : ViewModel() {
         val error = validateUrl(clean)
         if (error != null) {
             state = DownloadUiState(phase = Phase.FAILED, message = error)
-        } else {
-            controller?.start(clean)
+        } else if (controller?.start(clean) == false) {
+            // A previous operation (e.g. cancelled by leaving the app) is
+            // still winding down in this process; the shared guard refused
+            // a parallel start instead of silently doing nothing.
+            state = DownloadUiState(
+                phase = Phase.CANCELLED,
+                message = "تنزيل سابق ما زال قيد الإلغاء. انتظر لحظة وحاول مجددًا.",
+            )
         }
+    }
+
+    /**
+     * Leaving the app for good (back from home) clears this ViewModel.
+     * Cancel the operation instead of orphaning it: the worker thread
+     * would otherwise wait forever on the quality latch with no UI to
+     * choose or cancel, or keep downloading with no progress or cancel,
+     * and a reopened screen could start a parallel download over it.
+     * Rotation does not clear the ViewModel, so in-flight downloads
+     * still survive recreation untouched.
+     */
+    public override fun onCleared() {
+        controller?.cancel()
+        controller = null
+        super.onCleared()
     }
 
     /** User drops the waiting shared link; the running operation is untouched. */
@@ -1939,15 +1960,10 @@ class DownloadController(
     private val onState: (DownloadUiState) -> Unit,
 ) {
     /**
-     * Id of the operation currently running, null when idle. This is the
-     * atomic guard against double starts: [start] claims it with
-     * compareAndSet before doing anything else, so a second tap (or any
-     * second caller) while an operation runs is rejected outright instead
-     * of replacing the process id and resetting [cancelled] under the
-     * first operation, which used to leave it running and saving after
-     * cancel killed only the second process.
+     * Id of the operation this controller started, for [cancel] to reach
+     * exactly its own engine process even after a newer controller exists.
      */
-    private val activeProcessId = AtomicReference<String?>(null)
+    @Volatile private var ownProcessId: String? = null
     @Volatile private var cancelled = false
     @Volatile private var chosenQuality: QualityOption? = null
     @Volatile private var qualityLatch: java.util.concurrent.CountDownLatch? = null
@@ -1955,7 +1971,7 @@ class DownloadController(
     fun cancel() {
         cancelled = true
         qualityLatch?.countDown()
-        activeProcessId.get()?.let { engine.cancel(it) }
+        ownProcessId?.let { engine.cancel(it) }
     }
 
     /** User picked a quality row; releases the waiting download thread. */
@@ -1964,9 +1980,11 @@ class DownloadController(
         qualityLatch?.countDown()
     }
 
-    fun start(url: String) {
+    /** False when another operation already owns the process-wide guard. */
+    fun start(url: String): Boolean {
         val id = UUID.randomUUID().toString()
-        if (!activeProcessId.compareAndSet(null, id)) return
+        if (!activeProcessId.compareAndSet(null, id)) return false
+        ownProcessId = id
         cancelled = false
         // Busy state synchronously, before the worker thread exists, so
         // the UI disables download at once and a fast second tap already
@@ -1980,8 +1998,10 @@ class DownloadController(
                 // released it (see emit in runDownload) and a new
                 // operation may own the guard by now.
                 activeProcessId.compareAndSet(id, null)
+                if (ownProcessId == id) ownProcessId = null
             }
         }
+        return true
     }
 
     private fun runDownload(url: String, id: String) {
@@ -2040,7 +2060,13 @@ class DownloadController(
             qualityLatch = latch
             state = state.copy(phase = Phase.CHOOSING_QUALITY, qualityOptions = options)
             emit(state)
-            latch.await()
+            // Timed wait, not a bare await: a cancel landing between the
+            // cancelled check above and the latch assignment would count
+            // down a latch that did not exist yet and hang this thread
+            // forever with no UI left to release it.
+            while (!cancelled && chosenQuality == null) {
+                if (latch.await(250, java.util.concurrent.TimeUnit.MILLISECONDS)) break
+            }
             qualityLatch = null
             chosen = chosenQuality
         }
@@ -2192,6 +2218,22 @@ class DownloadController(
         return SavedDownload("حُفظ في مجلد التطبيق: ${dest.absolutePath}", Uri.fromFile(dest).toString()) { dest.delete() }
     }
 
+    companion object {
+        /**
+         * Id of the operation currently running in this process, null when
+         * idle. Process-wide, not per controller: leaving the app clears
+         * the ViewModel and cancels, but the worker thread needs a moment
+         * to die, and reopening at once creates a fresh controller whose
+         * own guard would happily start a parallel download (and a
+         * duplicate save) over the dying one. [start] claims this with
+         * compareAndSet before doing anything else, so any second start
+         * while an operation runs is rejected outright instead of
+         * replacing the process id and resetting [cancelled] under the
+         * first operation, which used to leave it running and saving
+         * after cancel killed only the second process.
+         */
+        private val activeProcessId = AtomicReference<String?>(null)
+    }
 }
 
 /**
