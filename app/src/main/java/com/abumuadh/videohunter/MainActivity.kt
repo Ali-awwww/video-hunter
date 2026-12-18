@@ -1593,11 +1593,26 @@ fun applyLibraryDelete(
 }
 
 /**
+ * Removes the fallback twin of a deleted MediaStore row from each root:
+ * only a file matching name AND size, the same identity mergeDownloads
+ * hides. A same-name file of a different size is a different, visible
+ * download and must survive. Pure file work for tests.
+ */
+fun deleteFallbackTwins(roots: List<File>, video: DownloadedVideo) {
+    roots.forEach { root ->
+        runCatching {
+            val twin = File(File(root, "صائد الفيديو"), video.name)
+            if (twin.isFile && twin.length() == video.sizeBytes) twin.delete()
+        }
+    }
+}
+
+/**
  * Deletes a library file for real: a MediaStore row (content uri) through
  * the content resolver, a fallback-folder file (file uri) from disk. A
- * same-name fallback twin of a MediaStore row (hidden by mergeDownloads)
- * is removed too, or it would resurface as the same row after refresh.
- * True only when the row's own file is gone.
+ * same-name, same-size fallback twin of a MediaStore row (hidden by
+ * mergeDownloads) is removed too, or it would resurface as the same row
+ * after refresh. True only when the row's own file is gone.
  */
 fun deleteDownloadFile(context: Context, video: DownloadedVideo): Boolean {
     val uri = Uri.parse(video.uri)
@@ -1613,9 +1628,7 @@ fun deleteDownloadFile(context: Context, video: DownloadedVideo): Boolean {
             context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
             context.filesDir,
         ).distinctBy { it.absolutePath }
-        roots.forEach { root ->
-            runCatching { File(File(root, "صائد الفيديو"), video.name).delete() }
-        }
+        deleteFallbackTwins(roots, video)
     }
     return deleted
 }
