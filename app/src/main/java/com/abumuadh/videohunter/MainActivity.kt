@@ -1246,12 +1246,23 @@ fun parseInfoJson(json: String): VideoMeta? = runCatching {
     )
 }.getOrNull()
 
-/** One row in the quality chooser; [selector] is the yt-dlp -f value. */
+/**
+ * One row in the quality chooser; [selector] is the yt-dlp -f value.
+ * [expectedFiles] is how many files progress accounting should assume,
+ * derived from the actual formats — not from a '+' in the selector: a
+ * `bv*+ba/b` selector falls back to one merged file when no separate
+ * audio format exists, and assuming two then held progress at ~90.9%
+ * (or 50% without sizes) with a «جارٍ تنزيل الفيديو» stage until saving.
+ * [secondFilePossible] marks that fallback uncertainty: assume one file
+ * (no reserve, generic stage) until a second file actually appears.
+ */
 data class QualityOption(
     val label: String,
     val detail: String,
     val selector: String,
     val audioOnly: Boolean = false,
+    val expectedFiles: Int = 1,
+    val secondFilePossible: Boolean = false,
 )
 
 fun formatSize(bytes: Long): String? = when {
@@ -1281,8 +1292,18 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
     val formats = meta?.formats.orEmpty()
     val bestAudioSize = formats.filter { !it.hasVideo && it.hasAudio }
         .maxOfOrNull { it.sizeBytes } ?: 0
+    val hasSeparateAudio = formats.any { !it.hasVideo && it.hasAudio }
+    // Two files are certain only when a separate audio format really
+    // exists for `+ba` to pick; otherwise the selector may fall back to
+    // a single merged file, so progress must assume one file and only
+    // switch to two-file accounting if a second file actually appears.
+    val bestIsTwoFiles = hasSeparateAudio && formats.any { it.hasVideo }
     val options = mutableListOf(
-        QualityOption("أفضل جودة تلقائيًا", "أعلى جودة متاحة، ملف أكبر", "bv*+ba/b"),
+        QualityOption(
+            "أفضل جودة تلقائيًا", "أعلى جودة متاحة، ملف أكبر", "bv*+ba/b",
+            expectedFiles = if (bestIsTwoFiles) 2 else 1,
+            secondFilePossible = !bestIsTwoFiles,
+        ),
     )
     // One representative format per distinct height, then rows sorted by
     // SHORT side descending: sorting by height put a portrait 1080×1920
@@ -1337,9 +1358,13 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
                 // best merged file (e.g. 1080p for a 720p pick) when no
                 // separate audio and no merged file exist at that size.
                 selector = "bv*$caps+ba/b$caps",
+                // The representative video format exists by construction,
+                // so a separate audio format makes this two files for
+                // certain; without one it falls back to a merged file.
+                expectedFiles = if (hasSeparateAudio) 2 else 1,
+                secondFilePossible = !hasSeparateAudio,
             )
         }
-    val hasSeparateAudio = formats.any { !it.hasVideo && it.hasAudio }
     if (formats.isEmpty() || hasSeparateAudio) {
         options += QualityOption(
             label = "صوت فقط",
@@ -1722,7 +1747,12 @@ fun deleteDownloadFile(context: Context, video: DownloadedVideo): Boolean {
  * FFmpeg merge with no label. This aggregator instead:
  * - aggregates downloaded bytes across files (total sizes parsed from the
  *   yt-dlp line), reserving an estimate for a not-yet-seen audio file so
- *   the video file alone cannot claim the whole bar;
+ *   the video file alone cannot claim the whole bar — but only when a
+ *   second file is certain ([QualityOption.expectedFiles] derived from
+ *   the actual formats); a merely possible one (the selector may fall
+ *   back to a single merged file) reserves nothing and keeps the
+ *   generic stage until a second file actually appears, so a lone
+ *   merged file still reaches 99%;
  * - falls back to equal weight per file when no sizes are reported;
  * - never lets the displayed value drop (peak clamp), whatever the
  *   estimates do;
@@ -1734,8 +1764,12 @@ fun deleteDownloadFile(context: Context, video: DownloadedVideo): Boolean {
 internal class DownloadProgressAggregator(
     private val expectedFiles: Int,
     private val audioOnly: Boolean = false,
+    private val secondFilePossible: Boolean = false,
 ) {
     data class Update(val progress: Float, val stage: DownloadStage)
+
+    /** Files that may still appear, including a merely possible second. */
+    private val maxFiles = if (secondFilePossible) maxOf(expectedFiles, 2) else expectedFiles
 
     private var fileIndex = 0
     private var lastDestination: String? = null
@@ -1761,7 +1795,7 @@ internal class DownloadProgressAggregator(
             // (the audio track); the same name again is a retry/resume of
             // the current file and must not advance the stage.
             if (lastDestination != null && destination != lastDestination &&
-                fileIndex < expectedFiles - 1
+                fileIndex < maxFiles - 1
             ) {
                 completeCurrentFile()
                 fileIndex++
@@ -1774,7 +1808,7 @@ internal class DownloadProgressAggregator(
         val raw = rawProgress.coerceIn(0f, 1f)
         // No Destination line seen (some extractors): a sharp drop after a
         // near-complete file is the next file starting.
-        if (fileIndex < expectedFiles - 1 && lastRaw > 0.9f && raw < lastRaw - 0.5f) {
+        if (fileIndex < maxFiles - 1 && lastRaw > 0.9f && raw < lastRaw - 0.5f) {
             completeCurrentFile()
             fileIndex++
         }
@@ -1794,24 +1828,37 @@ internal class DownloadProgressAggregator(
     private fun stage(): DownloadStage = when {
         merging -> DownloadStage.MERGING
         audioOnly -> DownloadStage.AUDIO
-        expectedFiles > 1 && fileIndex == 0 -> DownloadStage.VIDEO
-        expectedFiles > 1 -> DownloadStage.AUDIO
+        fileIndex > 0 -> DownloadStage.AUDIO
+        // A merely possible second file may never come (single merged
+        // fallback, expectedFiles == 1), so the first file is not
+        // named «video» yet.
+        expectedFiles > 1 -> DownloadStage.VIDEO
         else -> DownloadStage.DOWNLOADING
     }
 
     private fun compute(): Float {
         val knownTotal = fileTotals.values.sum()
+        if (secondFilePossible && fileIndex == 0) {
+            // No reservation for a second file that may not exist: this
+            // file alone can reach the 99% cap. If a second file does
+            // appear, the peak clamp keeps progress monotonic from here.
+            return if (knownTotal > 0) {
+                (fileDownloaded.values.sum() / knownTotal).toFloat().coerceIn(0f, 0.99f)
+            } else {
+                lastRaw.coerceIn(0f, 0.99f)
+            }
+        }
         if (knownTotal > 0) {
             var total = knownTotal
             // Reserve an estimate for file(s) not seen yet (the audio
             // track is roughly a tenth of the video) so the first file
             // finishing does not read as the whole download finishing.
-            val unseen = expectedFiles - fileTotals.size
+            val unseen = maxFiles - fileTotals.size
             if (unseen > 0) total += knownTotal * 0.10 * unseen
             return (fileDownloaded.values.sum() / total).toFloat().coerceIn(0f, 0.99f)
         }
         // No sizes reported: equal weight per file.
-        return ((fileIndex + lastRaw) / expectedFiles).coerceIn(0f, 0.99f)
+        return ((fileIndex + lastRaw) / maxFiles).coerceIn(0f, 0.99f)
     }
 
     companion object {
@@ -2105,14 +2152,18 @@ class DownloadController(
         val workDir = (workDirProvider?.invoke(id)
             ?: File(context!!.cacheDir, "downloads/$id")).apply { mkdirs() }
         try {
-            // A `bv*+ba` selector is two files then a merge; aggregate
-            // their per-file callbacks into one monotonic total with a
-            // named stage instead of showing each file's percentage as
-            // the whole download's (bar near 100%, drop to near zero for
-            // the audio file, then unlabeled merging at 100%).
+            // A `bv*+ba` selector is two files then a merge when the
+            // formats really split that way, but one merged file when
+            // they do not; the chosen option carries the count derived
+            // from the actual formats, and the per-file callbacks are
+            // aggregated into one monotonic total with a named stage
+            // instead of showing each file's percentage as the whole
+            // download's (bar near 100%, drop to near zero for the
+            // audio file, then unlabeled merging at 100%).
             val progressAggregator = DownloadProgressAggregator(
-                expectedFiles = if ('+' in chosen.selector) 2 else 1,
+                expectedFiles = chosen.expectedFiles,
                 audioOnly = chosen.audioOnly,
+                secondFilePossible = chosen.secondFilePossible,
             )
             state = state.copy(
                 phase = Phase.DOWNLOADING,

@@ -88,6 +88,152 @@ class DownloadProgressTest {
     }
 
     @Test
+    fun mergedOnlyFormatsPlanOneFileReaching99WithGenericStage() {
+        // Regression (كونان المراجع): with no separate audio format the
+        // `bv*+ba/b` and `bv*caps+ba/bcaps` selectors fall back to one
+        // merged `b` file, but the file count came from '+' alone, so
+        // progress froze at 90.9% with sizes (50% without) under the
+        // «جارٍ تنزيل الفيديو» stage although the only file had finished.
+        val mergedOnly = VideoMeta(
+            "t", "p", 60,
+            listOf(
+                FormatInfo(height = 720, width = 1280, sizeBytes = 20_000_000, hasVideo = true, hasAudio = true, ext = "mp4"),
+                FormatInfo(height = 360, width = 640, sizeBytes = 8_000_000, hasVideo = true, hasAudio = true, ext = "mp4"),
+            ),
+        )
+        val options = buildQualityOptions(mergedOnly)
+        assertEquals(listOf("bv*+ba/b", "bv*[width<=1280][height<=720]+ba/b[width<=1280][height<=720]"),
+            options.take(2).map { it.selector })
+        for (option in options) {
+            assertEquals(
+                "merged-only pick ${option.label} assumes one file",
+                1,
+                option.expectedFiles,
+            )
+            assertTrue(
+                "merged-only pick ${option.label} keeps the fallback possible",
+                option.secondFilePossible,
+            )
+        }
+
+        val chosen = options.first()
+        val withSizes = DownloadProgressAggregator(
+            expectedFiles = chosen.expectedFiles,
+            secondFilePossible = chosen.secondFilePossible,
+        )
+        val sizedUpdates = listOf(
+            withSizes.onCallback(0f, "[download] Destination: /tmp/video.mp4"),
+            withSizes.onCallback(0.5f, "[download]  50.0% of   10.00MiB"),
+            withSizes.onCallback(1f, "[download] 100% of   10.00MiB"),
+        )
+        assertMonotonic(sizedUpdates)
+        assertEquals(DownloadStage.DOWNLOADING, sizedUpdates[1].stage)
+        assertEquals(0.99f, sizedUpdates[2].progress, 0.0001f)
+        assertEquals(DownloadStage.DOWNLOADING, sizedUpdates[2].stage)
+
+        // Without reported sizes the same single file must not stop at 50%.
+        val withoutSizes = DownloadProgressAggregator(
+            expectedFiles = chosen.expectedFiles,
+            secondFilePossible = chosen.secondFilePossible,
+        )
+        val unsizedUpdates = listOf(
+            withoutSizes.onCallback(0.5f, "[download]  50.0%"),
+            withoutSizes.onCallback(1f, "[download] 100%"),
+        )
+        assertMonotonic(unsizedUpdates)
+        assertEquals(DownloadStage.DOWNLOADING, unsizedUpdates[1].stage)
+        assertEquals(0.99f, unsizedUpdates[1].progress, 0.0001f)
+    }
+
+    @Test
+    fun unknownFormatsReserveNothingUntilSecondFileAppears() {
+        // Info failed / formats unknown: the '+' selector may still fall
+        // back to one merged file, so nothing is reserved for a second
+        // file and the stage stays generic until one actually appears.
+        val best = buildQualityOptions(null).first()
+        assertEquals(1, best.expectedFiles)
+        assertTrue(best.secondFilePossible)
+
+        val single = DownloadProgressAggregator(
+            expectedFiles = best.expectedFiles,
+            secondFilePossible = best.secondFilePossible,
+        )
+        assertEquals(DownloadStage.DOWNLOADING, single.initialStage())
+        val singleUpdates = listOf(
+            single.onCallback(0f, "[download] Destination: /tmp/video.mp4"),
+            single.onCallback(1f, "[download] 100% of   10.00MiB"),
+        )
+        assertMonotonic(singleUpdates)
+        assertEquals(0.99f, singleUpdates[1].progress, 0.0001f)
+        assertEquals(DownloadStage.DOWNLOADING, singleUpdates[1].stage)
+
+        // If the second file does appear after all, progress stays
+        // monotonic (peak clamp) and the stage names the audio file.
+        val twoFiles = DownloadProgressAggregator(
+            expectedFiles = best.expectedFiles,
+            secondFilePossible = best.secondFilePossible,
+        )
+        val twoFileUpdates = listOf(
+            twoFiles.onCallback(0f, "[download] Destination: /tmp/video.f137.mp4"),
+            twoFiles.onCallback(1f, "[download] 100% of  100.00MiB"),
+            twoFiles.onCallback(0f, "[download] Destination: /tmp/video.f140.m4a"),
+            twoFiles.onCallback(0.5f, "[download]  50.0% of    8.00MiB"),
+            twoFiles.onCallback(1f, "[download] 100% of    8.00MiB"),
+            twoFiles.onCallback(0f, "[Merger] Merging formats into \"/tmp/video.mp4\""),
+        )
+        assertMonotonic(twoFileUpdates)
+        assertEquals(DownloadStage.DOWNLOADING, twoFileUpdates[1].stage)
+        assertEquals(DownloadStage.AUDIO, twoFileUpdates[3].stage)
+        assertEquals(DownloadStage.MERGING, twoFileUpdates[5].stage)
+        assertEquals(0.99f, twoFileUpdates[5].progress, 0.0001f)
+    }
+
+    @Test
+    fun separateAudioFormatsPlanTwoCertainFiles() {
+        // A video format plus a separate audio format really is two
+        // files: the reservation and the video stage stay, and the
+        // two-file progress remains monotonic.
+        val split = VideoMeta(
+            "t", "p", 60,
+            listOf(
+                FormatInfo(height = 1080, width = 1920, sizeBytes = 50_000_000, hasVideo = true, hasAudio = false, ext = "mp4"),
+                FormatInfo(sizeBytes = 3_000_000, hasVideo = false, hasAudio = true, ext = "m4a"),
+            ),
+        )
+        val options = buildQualityOptions(split)
+        for (option in options.filter { '+' in it.selector }) {
+            assertEquals(
+                "split pick ${option.label} is two certain files",
+                2,
+                option.expectedFiles,
+            )
+            assertTrue(
+                "split pick ${option.label} has no fallback uncertainty",
+                !option.secondFilePossible,
+            )
+        }
+        assertEquals(1, options.last().expectedFiles)
+        assertTrue(!options.last().secondFilePossible)
+
+        val chosen = options.first()
+        val aggregator = DownloadProgressAggregator(
+            expectedFiles = chosen.expectedFiles,
+            secondFilePossible = chosen.secondFilePossible,
+        )
+        val updates = listOf(
+            aggregator.onCallback(0f, "[download] Destination: /tmp/video.f137.mp4"),
+            aggregator.onCallback(1f, "[download] 100% of  100.00MiB"),
+            aggregator.onCallback(0f, "[download] Destination: /tmp/video.f140.m4a"),
+            aggregator.onCallback(1f, "[download] 100% of    8.00MiB"),
+        )
+        assertMonotonic(updates)
+        assertEquals(DownloadStage.VIDEO, updates[1].stage)
+        assertTrue("video end below total", updates[1].progress < 0.99f)
+        assertEquals(DownloadStage.AUDIO, updates[3].stage)
+        assertEquals(0.99f, updates[3].progress, 0.0001f)
+    }
+
+    @Test
     fun retryOfSameFileDoesNotAdvanceStageOrDropProgress() {
         val aggregator = DownloadProgressAggregator(expectedFiles = 2)
         val updates = listOf(
