@@ -28,7 +28,7 @@ class QualityOptionsTest {
         // 1080p size includes the separate audio track (50MB + 3MB).
         assertTrue(options[1].detail.contains("53 ميغابايت"))
         assertTrue(options[1].detail.contains("60 إطار"))
-        assertEquals("bv*[height<=720]+ba/b[height<=720]", options[2].selector)
+        assertEquals("bv*[width<=1280][height<=720]+ba/b[width<=1280][height<=720]", options[2].selector)
         assertTrue(options.last().audioOnly)
         // Separate audio format exists: shown, with a purely audio selector.
         assertEquals("ba", options.last().selector)
@@ -75,8 +75,40 @@ class QualityOptionsTest {
         )
         assertTrue(options[1].detail.contains("1080×1920"))
         assertTrue(options[2].detail.contains("720×1280"))
-        assertEquals("bv*[height<=1920]+ba/b[height<=1920]", options[1].selector)
-        assertEquals("bv*[height<=1280]+ba/b[height<=1280]", options[2].selector)
+        assertEquals("bv*[width<=1080][height<=1920]+ba/b[width<=1080][height<=1920]", options[1].selector)
+        assertEquals("bv*[width<=720][height<=1280]+ba/b[width<=720][height<=1280]", options[2].selector)
+    }
+
+    @Test
+    fun portraitRowSelectorCannotPickWiderLandscape() {
+        // Regression (Konan): the portrait 1080×1920 row was labelled
+        // 1080p but its selector capped height only (<=1920), so a
+        // landscape 2560×1440 format passed the cap and bv* could pick
+        // it instead of the chosen portrait format. The selector must
+        // cap width too, excluding the landscape format.
+        val meta = VideoMeta(
+            "t", "p", 60,
+            listOf(
+                FormatInfo(height = 1920, width = 1080, fps = 30.0, sizeBytes = 40_000_000, hasVideo = true, hasAudio = false, ext = "mp4"),
+                FormatInfo(height = 1440, width = 2560, fps = 30.0, sizeBytes = 60_000_000, hasVideo = true, hasAudio = false, ext = "mp4"),
+                FormatInfo(height = 0, width = 0, sizeBytes = 3_000_000, hasVideo = false, hasAudio = true, ext = "m4a"),
+            ),
+        )
+        val options = buildQualityOptions(meta)
+        val portraitRow = options.single { it.detail.contains("1080×1920") }
+        assertEquals("1080p", portraitRow.label)
+        assertEquals(
+            "bv*[width<=1080][height<=1920]+ba/b[width<=1080][height<=1920]",
+            portraitRow.selector,
+        )
+        // Evaluate the row's caps against both formats: portrait passes,
+        // the wider landscape format must not.
+        val widthCap = Regex("""\[width<=(\d+)]""").find(portraitRow.selector)!!
+            .groupValues[1].toInt()
+        val heightCap = Regex("""\[height<=(\d+)]""").find(portraitRow.selector)!!
+            .groupValues[1].toInt()
+        assertTrue(1080 <= widthCap && 1920 <= heightCap)
+        assertTrue(!(2560 <= widthCap && 1440 <= heightCap))
     }
 
     @Test

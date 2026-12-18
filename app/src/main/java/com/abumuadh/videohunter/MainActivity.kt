@@ -1231,9 +1231,10 @@ fun formatSize(bytes: Long): String? = when {
  * Audio-only appears only when a separate audio format exists, or when
  * formats are unknown (some platforms) — and always selects `ba` alone,
  * never `ba/b`, so it can never fall back to a full video file. Height
- * rows likewise cap every fallback at the chosen height, never a bare
- * `/b`, so a height pick can never download above it; with no matching
- * format the download fails clearly instead.
+ * rows likewise cap every fallback at the chosen dimensions (height and,
+ * when known, width), never a bare `/b`, so a pick can never download
+ * above it or in the other orientation; with no matching format the
+ * download fails clearly instead.
  */
 fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
     val formats = meta?.formats.orEmpty()
@@ -1252,8 +1253,13 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
             val size = best.sizeBytes + if (best.hasAudio) 0 else bestAudioSize
             // The p-label is the short side by convention: a portrait
             // 1080×1920 reel is 1080p, not 1920p. Full dimensions stay in
-            // the detail line and the selector keeps its height cap.
+            // the detail line, and the selector caps BOTH dimensions of
+            // the chosen format: a height-only cap (<=1920) also admits a
+            // wider landscape format such as 2560×1440, so bv* could
+            // download a different orientation than the row promised.
             val shortSide = if (best.width > 0) minOf(best.width, height) else height
+            val caps = if (best.width > 0) "[width<=${best.width}][height<=$height]"
+                else "[height<=$height]"
             val detail = listOfNotNull(
                 if (best.width > 0) "${best.width}×$height" else null,
                 if (best.fps >= 50) "${best.fps.toInt()} إطار/ثانية" else null,
@@ -1262,11 +1268,11 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
             options += QualityOption(
                 label = "${shortSide}p",
                 detail = detail,
-                // Every fallback stays capped at the chosen height: an
-                // unbounded trailing /b would silently download the best
-                // merged file (e.g. 1080p for a 720p pick) when no separate
-                // audio and no merged file exist at that height.
-                selector = "bv*[height<=$height]+ba/b[height<=$height]",
+                // Every fallback stays capped at the chosen dimensions:
+                // an unbounded trailing /b would silently download the
+                // best merged file (e.g. 1080p for a 720p pick) when no
+                // separate audio and no merged file exist at that size.
+                selector = "bv*$caps+ba/b$caps",
             )
         }
     val hasSeparateAudio = formats.any { !it.hasVideo && it.hasAudio }
