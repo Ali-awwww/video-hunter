@@ -45,6 +45,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
@@ -362,7 +363,12 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
         }
     }
     playing?.let { video ->
-        PlayerScreen(video) { playing = null }
+        // Keyed by uri: a different video gets a fresh player (fresh
+        // VideoView and non-saveable state too), never the previous
+        // video's position, paused state or fullscreen.
+        key(video.uri) {
+            PlayerScreen(video) { playing = null }
+        }
         return
     }
 
@@ -712,14 +718,23 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
     val context = LocalContext.current
     var videoView by remember { mutableStateOf<VideoView?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
-    // Saveable player state: recreation (fullscreen rotation on a build
-    // without configChanges, process death, theme change) restores the
-    // same video at the same position, still fullscreen, still playing
-    // if it was playing. resumePlaying starts true: first entry autoplays.
-    var positionMs by rememberSaveable { mutableStateOf(0) }
-    var resumePlaying by rememberSaveable { mutableStateOf(true) }
+    // Saveable player state, keyed by this video's uri: recreation
+    // (fullscreen rotation on a build without configChanges, process
+    // death, theme change) restores the same video at the same position,
+    // still fullscreen, still playing if it was playing. A different
+    // video has different keys, so it starts fresh (position 0, playing,
+    // windowed) instead of inheriting the previous video's state and
+    // jumping to its end. resumePlaying starts true: first entry autoplays.
+    var positionMs by rememberSaveable(key = playerSaveableKey(video.uri, "position")) {
+        mutableStateOf(0)
+    }
+    var resumePlaying by rememberSaveable(key = playerSaveableKey(video.uri, "resumePlaying")) {
+        mutableStateOf(true)
+    }
     var durationMs by remember { mutableStateOf(0) }
-    var fullscreen by rememberSaveable { mutableStateOf(false) }
+    var fullscreen by rememberSaveable(key = playerSaveableKey(video.uri, "fullscreen")) {
+        mutableStateOf(false)
+    }
     // Guards the poll loop: before onPrepared the fresh VideoView reports
     // position 0, which must not overwrite the restored position.
     var prepared by remember { mutableStateOf(false) }
@@ -1371,6 +1386,14 @@ enum class PlayerBackAction { ExitFullscreen, GoHome }
  */
 fun playerBackAction(fullscreen: Boolean): PlayerBackAction =
     if (fullscreen) PlayerBackAction.ExitFullscreen else PlayerBackAction.GoHome
+
+/**
+ * Saveable-state key for one player field of one video. Binding the key
+ * to the uri is what keeps a second video from restoring the first
+ * video's position/paused/fullscreen, while recreation of the same
+ * video still restores its own. Pure for tests.
+ */
+fun playerSaveableKey(uri: String, field: String): String = "player:$field:$uri"
 
 /** Where a recreated player resumes. Pure for tests. */
 data class PlayerResume(val seekToMs: Int, val shouldPlay: Boolean)
