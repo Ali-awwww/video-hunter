@@ -70,6 +70,22 @@ class UrlExtractionTest {
         )
     }
 
+    @Test fun uppercaseSchemeInsideArabicText() {
+        // Shared message (extractSharedUrl) and clipboard paste
+        // (pasteFromClipboard) both go through extractUrlFromText.
+        assertEquals(
+            "HTTPS://youtu.be/abc123",
+            extractUrlFromText("شاهد هذا الفيديو HTTPS://youtu.be/abc123. رائع جدًا"),
+        )
+        assertEquals(
+            "Http://youtu.be/abc123",
+            extractUrlFromText("جرّب هذا الرابط Http://youtu.be/abc123، ثم شاركه"),
+        )
+        // The extracted link must pass validation as-is.
+        assertNull(validateUrl(extractUrlFromText("شاهد HTTPS://youtu.be/abc123 الآن")!!))
+        assertNull(validateUrl(extractUrlFromText("الصق Http://youtu.be/abc123 هنا")!!))
+    }
+
     @Test fun noLinkReturnsNull() {
         assertNull(extractUrlFromText("لا يوجد رابط هنا"))
         assertNull(extractUrlFromText(""))

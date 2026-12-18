@@ -913,7 +913,9 @@ private fun pasteFromClipboard(context: Context): String? {
  * Wikipedia title ending in "(bar)") and is kept.
  */
 fun extractUrlFromText(text: String): String? {
-    var url = Regex("""https?://\S+""").find(text)?.value ?: return null
+    // Scheme case varies in shared/pasted text (HTTPS://, Http://); validateUrl
+    // already accepts any case, so extraction must not be case-sensitive.
+    var url = Regex("""https?://\S+""", RegexOption.IGNORE_CASE).find(text)?.value ?: return null
     val sentencePunctuation = setOf(
         '.', ',', ';', ':', '!', '?', '…',
         '،', '؛', '؟', '۔',
