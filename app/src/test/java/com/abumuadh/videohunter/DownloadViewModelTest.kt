@@ -454,4 +454,40 @@ class DownloadViewModelTest {
         assertEquals("Youtube", meta?.platform)
         assertEquals(19, meta?.durationSec)
     }
+
+    @Test
+    fun parseInfoJsonFallsBackToFulltitleAndExtractor() {
+        // Regression (كونان المراجع): the fallbacks were
+        // `textValue()?.ifBlank { fallback }`, and textValue() is
+        // null when the primary field is absent or JSON null, so
+        // ifBlank never ran and fulltitle/extractor were ignored
+        // in exactly the cases they exist for.
+        val absent = parseInfoJson(
+            """{"fulltitle":"Full Title","extractor":"generic","duration":7}"""
+        )
+        assertEquals("Full Title", absent?.title)
+        assertEquals("generic", absent?.platform)
+
+        val explicitNull = parseInfoJson(
+            """{"title":null,"fulltitle":"Full Title",""" +
+                """"extractor_key":null,"extractor":"generic"}"""
+        )
+        assertEquals("Full Title", explicitNull?.title)
+        assertEquals("generic", explicitNull?.platform)
+
+        val blank = parseInfoJson(
+            """{"title":"  ","fulltitle":"Full Title",""" +
+                """"extractor_key":"","extractor":"generic"}"""
+        )
+        assertEquals("Full Title", blank?.title)
+        assertEquals("generic", blank?.platform)
+
+        // A present primary still wins over the fallback.
+        val both = parseInfoJson(
+            """{"title":"Short","fulltitle":"Full Title",""" +
+                """"extractor_key":"Youtube","extractor":"youtube"}"""
+        )
+        assertEquals("Short", both?.title)
+        assertEquals("Youtube", both?.platform)
+    }
 }

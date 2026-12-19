@@ -1272,9 +1272,15 @@ fun parseInfoJson(json: String): VideoMeta? = runCatching {
             ext = f.path("ext").textValue(),
         )
     }
+    // First non-blank of primary then fallback: textValue() is null
+    // when the field is absent or JSON null, so `?.ifBlank { fallback }`
+    // never ran the fallback in exactly those cases.
+    fun firstText(primary: String, fallback: String): String? =
+        listOf(node.path(primary).textValue(), node.path(fallback).textValue())
+            .firstOrNull { !it.isNullOrBlank() }
     VideoMeta(
-        title = node.path("title").textValue()?.ifBlank { node.path("fulltitle").textValue() },
-        platform = node.path("extractor_key").textValue()?.ifBlank { node.path("extractor").textValue() },
+        title = firstText("title", "fulltitle"),
+        platform = firstText("extractor_key", "extractor"),
         durationSec = node.path("duration").asInt(0),
         formats = formats,
     )
