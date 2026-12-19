@@ -2416,33 +2416,35 @@ internal fun sweepOrphanDownloadDirs(downloadsDir: File, activeId: () -> String?
  */
 internal fun friendlyError(e: Exception): String {
     val raw = (e.message ?: "").lowercase()
-    // Privacy/sign-in wording counts only as error text, never inside a
-    // URL: a network failure on https://example.com/private/clip.mp4 (or
-    // /login/...) is a connection error, not private content.
+    // Classification wording counts only as error text, never inside a
+    // URL: a network failure on https://example.com/private/clip.mp4,
+    // /unavailable/clip.mp4 or /age-restricted/... is a connection error,
+    // not private, unavailable or age-restricted content. Every branch
+    // below therefore searches noUrls, not the raw message.
     val noUrls = raw.replace(Regex("""https?://\S+"""), " ")
     return when {
-        "unsupported url" in raw ->
+        "unsupported url" in noUrls ->
             "هذه المنصة أو هذا الرابط غير مدعوم بعد. جرّب رابطًا مباشرًا للفيديو."
         // Before the sign-in branch: yt-dlp's age wording is
         // "Sign in to confirm your age", which is an age restriction.
-        "confirm your age" in raw || "age-restricted" in raw || "age restricted" in raw ||
-            "age gate" in raw || "age-gate" in raw ->
+        "confirm your age" in noUrls || "age-restricted" in noUrls || "age restricted" in noUrls ||
+            "age gate" in noUrls || "age-gate" in noUrls ->
             "هذا المحتوى مقيد بالعمر ويتطلب حسابًا مسجلًا."
         "private" in noUrls || "login" in noUrls || "sign in" in noUrls || "cookies" in noUrls ->
             "هذا المحتوى خاص أو يتطلب تسجيل دخول، ولا يمكن تنزيله حاليًا."
         // Before the unavailable branch: yt-dlp's "Requested format is not
         // available" means the chosen quality has no matching format, not
         // that the video itself is gone.
-        "requested format" in raw ->
+        "requested format" in noUrls ->
             "الجودة المختارة غير متاحة لهذا الفيديو. جرّب جودة أخرى أو «أفضل جودة تلقائيًا»."
         // 404 counts only as an HTTP status ("HTTP Error 404"), never as
         // part of a video id or URL: an id like x404abc1234 or a /v/4040
         // path in a network error must stay a connection error.
-        "unavailable" in raw || "not available" in raw || "removed" in raw ||
-            Regex("""http error 404(?![0-9a-z])""").containsMatchIn(raw) ->
+        "unavailable" in noUrls || "not available" in noUrls || "removed" in noUrls ||
+            Regex("""http error 404(?![0-9a-z])""").containsMatchIn(noUrls) ->
             "الفيديو غير متاح: قد يكون محذوفًا أو مقيدًا في بلدك."
-        "unable to download" in raw || "network" in raw || "timed out" in raw ||
-            "connection" in raw || "name resolution" in raw ->
+        "unable to download" in noUrls || "network" in noUrls || "timed out" in noUrls ||
+            "connection" in noUrls || "name resolution" in noUrls ->
             "تعذّر الاتصال بالمنصة. تحقق من الإنترنت وحاول مجددًا."
         else -> {
             val detail = e.message?.lineSequence()?.lastOrNull { it.isNotBlank() }?.take(180)

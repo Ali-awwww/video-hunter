@@ -98,6 +98,35 @@ class FriendlyErrorTest {
         assertFalse(byLogin.contains("خاص أو يتطلب تسجيل دخول"))
     }
 
+    @Test fun unavailableRemovedAgeWordsInsideUrlWithNetworkErrorAreConnectionError() {
+        // unavailable/removed/age-restricted as URL path segments are not
+        // classification wording: the network cause must win in every
+        // branch, not just the privacy one.
+        for (path in listOf("unavailable/clip.mp4", "removed-video", "age-restricted/clip")) {
+            val msg = friendlyError(
+                Exception("ERROR: Unable to download https://example.com/$path: Connection timed out")
+            )
+            assertTrue(path, msg.contains("تعذّر الاتصال"))
+            assertFalse(path, msg.contains("الفيديو غير متاح"))
+            assertFalse(path, msg.contains("مقيد بالعمر"))
+        }
+    }
+
+    @Test fun realUnavailableAndAgeWordingStaysClassified() {
+        assertTrue(
+            friendlyError(Exception("ERROR: [youtube] abc: Video unavailable"))
+                .contains("الفيديو غير متاح")
+        )
+        assertTrue(
+            friendlyError(Exception("ERROR: This video has been removed by the uploader"))
+                .contains("الفيديو غير متاح")
+        )
+        assertTrue(
+            friendlyError(Exception("ERROR: This video is age-restricted and only available to signed-in users"))
+                .contains("مقيد بالعمر")
+        )
+    }
+
     @Test fun realPrivateWordingStaysPrivate() {
         assertTrue(
             friendlyError(Exception("ERROR: [youtube] abc: This video is private"))
