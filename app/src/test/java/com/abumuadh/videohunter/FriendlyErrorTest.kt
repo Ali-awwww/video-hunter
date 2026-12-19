@@ -45,6 +45,33 @@ class FriendlyErrorTest {
         assertFalse(msg.contains("محذوفًا"))
     }
 
+    @Test fun idContaining404WithNetworkErrorIsConnectionError() {
+        // 404 inside a video id or URL is not an HTTP status: a network
+        // failure must stay retryable-sounding, not "video unavailable".
+        val byId = friendlyError(
+            Exception("ERROR: [youtube] x404abc1234: Unable to download webpage: HTTP Error 403")
+        )
+        assertTrue(byId.contains("تعذّر الاتصال"))
+        assertFalse(byId.contains("محذوفًا"))
+        val byUrl = friendlyError(
+            Exception("ERROR: Unable to download https://example.com/v/4040: Connection timed out")
+        )
+        assertTrue(byUrl.contains("تعذّر الاتصال"))
+        assertFalse(byUrl.contains("محذوفًا"))
+    }
+
+    @Test fun realHttpError404StaysUnavailable() {
+        val msg = friendlyError(
+            Exception("ERROR: [youtube] abc123: Unable to download webpage: HTTP Error 404: Not Found")
+        )
+        assertTrue(msg.contains("الفيديو غير متاح"))
+        // A longer status-like number is not 404 either.
+        val longer = friendlyError(
+            Exception("ERROR: Unable to download webpage: HTTP Error 4040")
+        )
+        assertFalse(longer.contains("محذوفًا"))
+    }
+
     @Test fun ageRestrictedAndAgeGatePhrasesAreAgeRestricted() {
         assertTrue(
             friendlyError(Exception("This video is age-restricted"))

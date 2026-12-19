@@ -2425,7 +2425,11 @@ internal fun friendlyError(e: Exception): String {
         // that the video itself is gone.
         "requested format" in raw ->
             "الجودة المختارة غير متاحة لهذا الفيديو. جرّب جودة أخرى أو «أفضل جودة تلقائيًا»."
-        "unavailable" in raw || "not available" in raw || "removed" in raw || "404" in raw ->
+        // 404 counts only as an HTTP status ("HTTP Error 404"), never as
+        // part of a video id or URL: an id like x404abc1234 or a /v/4040
+        // path in a network error must stay a connection error.
+        "unavailable" in raw || "not available" in raw || "removed" in raw ||
+            Regex("""http error 404(?![0-9a-z])""").containsMatchIn(raw) ->
             "الفيديو غير متاح: قد يكون محذوفًا أو مقيدًا في بلدك."
         "unable to download" in raw || "network" in raw || "timed out" in raw ||
             "connection" in raw || "name resolution" in raw ->
