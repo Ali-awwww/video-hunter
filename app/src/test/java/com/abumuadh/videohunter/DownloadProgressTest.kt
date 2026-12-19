@@ -234,6 +234,34 @@ class DownloadProgressTest {
     }
 
     @Test
+    fun firstFileWithoutTotalDoesNotHoldBarAt91WhenSecondReportsTotal() {
+        // Regression (كونان المراجع): the unseen-file reserve was
+        // maxFiles - fileTotals.size, so when the first (video) file
+        // never reported its total and the second (audio) file did,
+        // one phantom unseen file kept its 10% reserve and the bar
+        // sat at ~91% until the merge although both files had been
+        // seen and finished. Unseen must count destinations seen
+        // (fileIndex), not totals reported.
+        val aggregator = DownloadProgressAggregator(expectedFiles = 2)
+        val updates = listOf(
+            aggregator.onCallback(0f, "[download] Destination: /tmp/video.f137.mp4"),
+            // No total size on the first file's lines at all.
+            aggregator.onCallback(0.5f, "[download]  50.0% at 5.00MiB/s ETA 00:10"),
+            aggregator.onCallback(1f, "[download] 100% in 00:20"),
+            aggregator.onCallback(0f, "[download] Destination: /tmp/video.f140.m4a"),
+            aggregator.onCallback(0.5f, "[download]  50.0% of    8.00MiB at 5.00MiB/s ETA 00:01"),
+            aggregator.onCallback(1f, "[download] 100% of    8.00MiB in 00:02"),
+        )
+
+        assertMonotonic(updates)
+        // The first file alone still must not claim the whole bar.
+        assertTrue("first file end below total", updates[2].progress < 0.99f)
+        assertEquals(DownloadStage.AUDIO, updates[5].stage)
+        // Both files seen and finished: 99% before any merge line.
+        assertEquals(0.99f, updates[5].progress, 0.0001f)
+    }
+
+    @Test
     fun retryOfSameFileDoesNotAdvanceStageOrDropProgress() {
         val aggregator = DownloadProgressAggregator(expectedFiles = 2)
         val updates = listOf(

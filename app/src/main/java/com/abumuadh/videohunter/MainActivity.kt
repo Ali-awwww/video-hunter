@@ -1888,7 +1888,12 @@ internal class DownloadProgressAggregator(
             // Reserve an estimate for file(s) not seen yet (the audio
             // track is roughly a tenth of the video) so the first file
             // finishing does not read as the whole download finishing.
-            val unseen = maxFiles - fileTotals.size
+            // "Seen" is by destination/file index, not by reported total:
+            // a first file that never reported its total has still been
+            // seen, so once the second file reports a total there is no
+            // unseen file left to reserve for (counting fileTotals.size
+            // held the bar at ~91% until the merge in that case).
+            val unseen = maxFiles - (fileIndex + 1)
             if (unseen > 0) total += knownTotal * 0.10 * unseen
             return (fileDownloaded.values.sum() / total).toFloat().coerceIn(0f, 0.99f)
         }
