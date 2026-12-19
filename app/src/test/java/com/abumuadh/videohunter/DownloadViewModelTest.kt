@@ -29,12 +29,14 @@ class DownloadViewModelTest {
     private class BlockingEngine : DownloadEngine {
         val fetchStarted = CountDownLatch(1)
         val fetchCount = java.util.concurrent.atomic.AtomicInteger(0)
+        @Volatile var lastFetchUrl: String? = null
         @Volatile var cancelledId: String? = null
         private val release = CountDownLatch(1)
 
         override fun init(): Boolean = true
 
         override fun fetchInfo(url: String, processId: String): VideoMeta? {
+            lastFetchUrl = url
             fetchCount.incrementAndGet()
             fetchStarted.countDown()
             // Slow/hung platform; cancel() releases us the way
@@ -77,6 +79,51 @@ class DownloadViewModelTest {
         vm.cancel()
         awaitPhase(vm, Phase.CANCELLED)
         assertTrue("engine got cancel for the fetch process id", engine.cancelledId != null)
+    }
+
+    /**
+     * Regression (كونان المراجع): pasting text around the link manually
+     * into the field («شاهد هذا https://…») failed with «هذا الرابط غير
+     * صالح» because start() only trimmed. The link alone must reach the
+     * engine, and a bare link must pass through unchanged.
+     */
+    @Test
+    fun arabicTextAroundLinkStartsWithLinkAlone() {
+        val engine = BlockingEngine()
+        val vm = DownloadViewModel()
+        vm.attachEngine(engine)
+        vm.url = "شاهد هذا https://www.youtube.com/watch?v=abc رائع"
+        vm.start()
+        assertTrue(engine.fetchStarted.await(10, TimeUnit.SECONDS))
+        assertEquals("https://www.youtube.com/watch?v=abc", engine.lastFetchUrl)
+        assertEquals("https://www.youtube.com/watch?v=abc", vm.url)
+        vm.cancel()
+        awaitPhase(vm, Phase.CANCELLED)
+    }
+
+    @Test
+    fun bareLinkStartsUnchanged() {
+        val engine = BlockingEngine()
+        val vm = DownloadViewModel()
+        vm.attachEngine(engine)
+        vm.url = "https://www.youtube.com/watch?v=abc"
+        vm.start()
+        assertTrue(engine.fetchStarted.await(10, TimeUnit.SECONDS))
+        assertEquals("https://www.youtube.com/watch?v=abc", engine.lastFetchUrl)
+        vm.cancel()
+        awaitPhase(vm, Phase.CANCELLED)
+    }
+
+    @Test
+    fun textWithoutLinkKeepsEmptyMessage() {
+        val engine = BlockingEngine()
+        val vm = DownloadViewModel()
+        vm.attachEngine(engine)
+        vm.url = "شاهد هذا الفيديو"
+        vm.start()
+        assertEquals(Phase.FAILED, vm.state.phase)
+        assertEquals("الصق رابط الفيديو أولًا.", vm.state.message)
+        assertEquals(0, engine.fetchCount.get())
     }
 
     @Test

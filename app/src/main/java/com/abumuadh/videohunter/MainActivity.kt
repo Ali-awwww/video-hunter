@@ -274,7 +274,15 @@ class DownloadViewModel : ViewModel() {
 
     fun start() {
         if (state.busy) return
-        val clean = url.trim()
+        // Manual paste (keyboard) can carry text around the link, e.g.
+        // «شاهد هذا https://…»; extract the link the same way share and
+        // the clipboard button already do. No link at all keeps the
+        // empty-field message; a non-http(s) scheme still reaches
+        // validateUrl so its specific message is preserved.
+        val raw = url.trim()
+        val extracted = extractUrlFromText(raw)
+        val clean = extracted ?: if ("://" in raw) raw else ""
+        if (extracted != null && extracted != url) url = extracted
         val error = validateUrl(clean)
         if (error != null) {
             state = DownloadUiState(phase = Phase.FAILED, message = error)
