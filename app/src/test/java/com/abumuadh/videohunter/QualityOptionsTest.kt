@@ -146,6 +146,38 @@ class QualityOptionsTest {
         assertTrue(options[3].detail.contains("1080×1920"))
     }
 
+@Test
+    fun sameHeightDifferentWidthsGetSeparateRows() {
+        // Regression (Konan): rows were grouped by height alone, so
+        // 1920×1080 and 1080×1080 collapsed into one row represented by
+        // the higher-fps/larger format and the narrower, smaller option
+        // vanished from the list. Grouping is by width×height, so both
+        // rows appear, each with its own detail and selector caps.
+        val meta = VideoMeta(
+            "t", "p", 60,
+            listOf(
+                FormatInfo(height = 1080, width = 1920, fps = 60.0, sizeBytes = 50_000_000, hasVideo = true, hasAudio = false, ext = "mp4"),
+                FormatInfo(height = 1080, width = 1080, fps = 30.0, sizeBytes = 20_000_000, hasVideo = true, hasAudio = false, ext = "mp4"),
+                FormatInfo(height = 0, width = 0, sizeBytes = 3_000_000, hasVideo = false, hasAudio = true, ext = "m4a"),
+            ),
+        )
+        val options = buildQualityOptions(meta)
+        val wide = options.single { it.detail.contains("1920×1080") }
+        val square = options.single { it.detail.contains("1080×1080") }
+        assertEquals("1080p أفقي", wide.label)
+        assertEquals("1080p مربع", square.label)
+        assertEquals(
+            "bv*[width<=1920][height<=1080]+ba/b[width<=1920][height<=1080]",
+            wide.selector,
+        )
+        assertEquals(
+            "bv*[width<=1080][height<=1080]+ba/b[width<=1080][height<=1080]",
+            square.selector,
+        )
+        assertTrue(wide.detail.contains("53 ميغابايت"))
+        assertTrue(square.detail.contains("23 ميغابايت"))
+    }
+
     @Test
     fun mergedOnlyFormatsHideAudioOnly() {
         // Only combined audio+video formats: no separate audio track, so

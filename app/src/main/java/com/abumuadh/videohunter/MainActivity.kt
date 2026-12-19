@@ -1349,7 +1349,9 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
             secondFilePossible = !bestIsTwoFiles,
         ),
     )
-    // One representative format per distinct height, then rows sorted by
+    // One representative format per distinct width×height (grouping by
+    // height alone collapsed e.g. 1920×1080 and 1080×1080 into one row,
+    // hiding the narrower/smaller option), then rows sorted by
     // SHORT side descending: sorting by height put a portrait 1080×1920
     // row (labelled 1080p) above landscape 2560×1440 (1440p) and 720×1280
     // (720p) above 1920×1080 (1080p), so labels ran out of order whenever
@@ -1357,7 +1359,7 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
     // order is deterministic.
     fun shortSideOf(f: FormatInfo) = if (f.width > 0) minOf(f.width, f.height) else f.height
     val representatives = formats.filter { it.hasVideo && it.height > 0 }
-        .groupBy { it.height }
+        .groupBy { it.width to it.height }
         .values
         .mapNotNull { group -> group.maxWithOrNull(compareBy({ it.fps }, { it.sizeBytes })) }
     val labelCounts = representatives.groupingBy { shortSideOf(it) }.eachCount()
