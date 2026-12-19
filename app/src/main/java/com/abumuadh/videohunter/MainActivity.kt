@@ -1307,8 +1307,12 @@ data class QualityOption(
 
 fun formatSize(bytes: Long): String? = when {
     bytes <= 0 -> null
-    bytes >= 1_000_000_000 -> "%.1f غيغابايت".format(bytes / 1e9)
+    // Thresholds sit at the rounding boundary, not the raw unit boundary:
+    // 999500..999999 bytes would round to "1000 كيلوبايت", so they promote
+    // to "1.0 ميغابايت" (likewise megabytes promote to gigabytes).
+    bytes >= 999_500_000 -> "%.1f غيغابايت".format(bytes / 1e9)
     bytes >= 1_000_000 -> "%.0f ميغابايت".format(bytes / 1e6)
+    bytes >= 999_500 -> "%.1f ميغابايت".format(bytes / 1e6)
     bytes >= 1_000 -> "%.0f كيلوبايت".format(bytes / 1e3)
     else -> "$bytes بايت"
 }
