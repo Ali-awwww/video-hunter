@@ -12,6 +12,7 @@ import android.content.pm.ActivityInfo
 import android.media.MediaPlayer
 import android.widget.VideoView
 import android.provider.MediaStore
+import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -2037,6 +2038,38 @@ internal fun saveFallbackCopy(
 }
 
 /**
+ * MIME type for a downloaded file's [extension] (with or without the
+ * dot, any case), for the MediaStore row saveToDownloads inserts.
+ * The explicit map comes first so the types already shipped
+ * (mp4/mp3/mkv/…) never change; anything else (opus/ogg/flac/wav/
+ * mov/avi/…) is derived from the extension via [lookup] — Android's
+ * MimeTypeMap by default — instead of landing in Downloads as a
+ * generic application/octet-stream other apps cannot open by type.
+ * Only an extension neither knows stays octet-stream. [lookup] is a
+ * seam because MimeTypeMap in the unit-test android.jar is a stub
+ * that returns null, so tests inject a lookup mimicking Android.
+ */
+internal fun mimeForExtension(
+    extension: String,
+    lookup: (String) -> String? = {
+        MimeTypeMap.getSingleton().getMimeTypeFromExtension(it)
+    },
+): String {
+    val ext = extension.trim().trimStart('.').lowercase()
+    return when (ext) {
+        "mp4", "m4v" -> "video/mp4"
+        "webm" -> "video/webm"
+        "mkv" -> "video/x-matroska"
+        "mp3" -> "audio/mpeg"
+        "m4a" -> "audio/mp4"
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        else -> lookup(ext)?.takeIf { it.isNotBlank() }
+            ?: "application/octet-stream"
+    }
+}
+
+/**
  * Publishes a pending MediaStore row by clearing IS_PENDING via
  * [clearPending], which returns how many rows the update affected.
  * Zero means the row is gone or the provider refused it, so the file
@@ -2274,16 +2307,7 @@ class DownloadController(
      * Returns a human-readable Arabic location.
      */
     private fun saveToDownloads(file: File): SavedDownload {
-        val mime = when (file.extension.lowercase()) {
-            "mp4", "m4v" -> "video/mp4"
-            "webm" -> "video/webm"
-            "mkv" -> "video/x-matroska"
-            "mp3" -> "audio/mpeg"
-            "m4a" -> "audio/mp4"
-            "jpg", "jpeg" -> "image/jpeg"
-            "png" -> "image/png"
-            else -> "application/octet-stream"
-        }
+        val mime = mimeForExtension(file.extension)
         runCatching {
             val resolver = context!!.contentResolver
             val values = ContentValues().apply {
