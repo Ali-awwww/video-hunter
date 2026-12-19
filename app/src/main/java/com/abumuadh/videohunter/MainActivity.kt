@@ -2414,6 +2414,10 @@ internal fun sweepOrphanDownloadDirs(downloadsDir: File, activeId: () -> String?
  */
 internal fun friendlyError(e: Exception): String {
     val raw = (e.message ?: "").lowercase()
+    // Privacy/sign-in wording counts only as error text, never inside a
+    // URL: a network failure on https://example.com/private/clip.mp4 (or
+    // /login/...) is a connection error, not private content.
+    val noUrls = raw.replace(Regex("""https?://\S+"""), " ")
     return when {
         "unsupported url" in raw ->
             "هذه المنصة أو هذا الرابط غير مدعوم بعد. جرّب رابطًا مباشرًا للفيديو."
@@ -2422,7 +2426,7 @@ internal fun friendlyError(e: Exception): String {
         "confirm your age" in raw || "age-restricted" in raw || "age restricted" in raw ||
             "age gate" in raw || "age-gate" in raw ->
             "هذا المحتوى مقيد بالعمر ويتطلب حسابًا مسجلًا."
-        "private" in raw || "login" in raw || "sign in" in raw || "cookies" in raw ->
+        "private" in noUrls || "login" in noUrls || "sign in" in noUrls || "cookies" in noUrls ->
             "هذا المحتوى خاص أو يتطلب تسجيل دخول، ولا يمكن تنزيله حاليًا."
         // Before the unavailable branch: yt-dlp's "Requested format is not
         // available" means the chosen quality has no matching format, not

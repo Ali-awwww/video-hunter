@@ -82,4 +82,30 @@ class FriendlyErrorTest {
                 .contains("مقيد بالعمر")
         )
     }
+
+    @Test fun privateOrLoginInsideUrlWithNetworkErrorIsConnectionError() {
+        // private/login as URL path segments are not privacy wording: the
+        // network cause must win and stay retryable-sounding.
+        val byPrivate = friendlyError(
+            Exception("Unable to download https://example.com/private/clip.mp4: Connection timed out")
+        )
+        assertTrue(byPrivate.contains("تعذّر الاتصال"))
+        assertFalse(byPrivate.contains("خاص أو يتطلب تسجيل دخول"))
+        val byLogin = friendlyError(
+            Exception("ERROR: Unable to download https://example.com/login/video: Connection timed out")
+        )
+        assertTrue(byLogin.contains("تعذّر الاتصال"))
+        assertFalse(byLogin.contains("خاص أو يتطلب تسجيل دخول"))
+    }
+
+    @Test fun realPrivateWordingStaysPrivate() {
+        assertTrue(
+            friendlyError(Exception("ERROR: [youtube] abc: This video is private"))
+                .contains("خاص أو يتطلب تسجيل دخول")
+        )
+        assertTrue(
+            friendlyError(Exception("ERROR: Sign in to view this video"))
+                .contains("خاص أو يتطلب تسجيل دخول")
+        )
+    }
 }
