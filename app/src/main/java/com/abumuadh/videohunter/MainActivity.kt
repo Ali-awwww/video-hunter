@@ -1450,11 +1450,23 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
     // orientations mixed. Ties break by long side, then width, so the
     // order is deterministic.
     fun shortSideOf(f: FormatInfo) = if (f.width > 0) minOf(f.width, f.height) else f.height
+    fun orientationOf(f: FormatInfo): String? = when {
+        f.width <= 0 -> null
+        f.width < f.height -> "عمودي"
+        f.width > f.height -> "أفقي"
+        else -> "مربع"
+    }
     val representatives = formats.filter { it.hasVideo && it.height > 0 }
         .groupBy { it.width to it.height }
         .values
         .mapNotNull { group -> group.maxWithOrNull(compareBy({ it.fps }, { it.sizeBytes })) }
     val labelCounts = representatives.groupingBy { shortSideOf(it) }.eachCount()
+    // Rows can share short side AND orientation (1920×1080 vs 2048×1080,
+    // both «1080p أفقي»): orientation alone cannot tell those apart, in
+    // the visible label or in the «جودة ${'$'}{option.label}» accessibility
+    // description derived from it.
+    val orientationCounts = representatives
+        .groupingBy { shortSideOf(it) to orientationOf(it) }.eachCount()
     representatives
         .sortedWith(
             compareByDescending<FormatInfo> { shortSideOf(it) }
@@ -1483,15 +1495,19 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
             // When another row shares this p-label, name the orientation
             // in the label itself so the two rows are told apart at a
             // glance, not only by the dimensions in the detail line.
-            val orientation = when {
-                best.width <= 0 -> null
-                best.width < height -> "عمودي"
-                best.width > height -> "أفقي"
-                else -> "مربع"
-            }
+            // When another row shares short side AND orientation too,
+            // add the full dimensions so every row's label (and thus its
+            // accessibility description) is distinct.
+            val orientation = orientationOf(best)
             options += QualityOption(
-                label = if ((labelCounts[shortSide] ?: 0) > 1 && orientation != null)
-                    "${shortSide}p $orientation" else "${shortSide}p",
+                label = when {
+                    orientation != null &&
+                        (orientationCounts[shortSide to orientation] ?: 0) > 1 ->
+                        "${shortSide}p $orientation ${best.width}×$height"
+                    (labelCounts[shortSide] ?: 0) > 1 && orientation != null ->
+                        "${shortSide}p $orientation"
+                    else -> "${shortSide}p"
+                },
                 detail = detail,
                 // Every fallback stays capped at the chosen dimensions:
                 // an unbounded trailing /b would silently download the

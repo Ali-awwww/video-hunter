@@ -179,6 +179,43 @@ class QualityOptionsTest {
     }
 
     @Test
+    fun sameShortSideAndOrientationGetDistinctLabels() {
+        // Regression (كونان المراجع، task_f15e642a177875833061586b847d47e6):
+        // 1920×1080 and 2048×1080 both read «1080p أفقي» — same visible
+        // label and same «جودة ${'$'}{label}» accessibility description —
+        // despite different selectors/caps/sizes. Rows sharing short side
+        // AND orientation must carry their full dimensions in the label,
+        // while a non-colliding row keeps its current label.
+        val meta = VideoMeta(
+            "t", "p", 60,
+            listOf(
+                FormatInfo(height = 1080, width = 1920, fps = 30.0, sizeBytes = 45_000_000, hasVideo = true, hasAudio = false, ext = "mp4"),
+                FormatInfo(height = 1080, width = 2048, fps = 30.0, sizeBytes = 55_000_000, hasVideo = true, hasAudio = false, ext = "mp4"),
+                FormatInfo(height = 720, width = 1280, fps = 30.0, sizeBytes = 20_000_000, hasVideo = true, hasAudio = false, ext = "mp4"),
+                FormatInfo(height = 0, width = 0, sizeBytes = 3_000_000, hasVideo = false, hasAudio = true, ext = "m4a"),
+            ),
+        )
+        val options = buildQualityOptions(meta)
+        val fullHd = options.single { it.detail.contains("1920×1080") }
+        val wider = options.single { it.detail.contains("2048×1080") }
+        assertEquals("1080p أفقي 1920×1080", fullHd.label)
+        assertEquals("1080p أفقي 2048×1080", wider.label)
+        assertTrue(fullHd.label != wider.label)
+        // Accessibility descriptions are «جودة ${'$'}{label}», so they differ too.
+        assertTrue("جودة ${fullHd.label}" != "جودة ${wider.label}")
+        assertEquals(
+            "bv*[width<=1920][height<=1080]+ba/b[width<=1920][height<=1080]",
+            fullHd.selector,
+        )
+        assertEquals(
+            "bv*[width<=2048][height<=1080]+ba/b[width<=2048][height<=1080]",
+            wider.selector,
+        )
+        // No collision at 720: current label unchanged.
+        assertEquals("720p", options.single { it.detail.contains("1280×720") }.label)
+    }
+
+    @Test
     fun mergedOnlyFormatsHideAudioOnly() {
         // Only combined audio+video formats: no separate audio track, so
         // «صوت فقط» must not appear (ba/b would silently pick full video).
