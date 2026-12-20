@@ -2199,6 +2199,21 @@ internal fun mimeForExtension(
  * still hear «تم التنزيل بنجاح». That is a save failure, not success:
  * delete the row and throw so the caller falls back to the app folder.
  */
+/**
+ * Success message for a MediaStore save. [actualName] reads the row's
+ * DISPLAY_NAME back after publishing: when a same-name file already
+ * exists in التنزيلات/صائد الفيديو, MediaProvider silently renames the
+ * new row (e.g. `name (1).mp4`), and announcing the requested name
+ * would point the user at the older file. A failed/blank read-back
+ * falls back to the requested name — the save already succeeded, so
+ * the message must never turn it into a failure.
+ */
+internal fun savedLocationMessage(requestedName: String, actualName: () -> String?): String {
+    val name = runCatching { actualName() }.getOrNull()
+        ?.takeIf { it.isNotBlank() } ?: requestedName
+    return "حُفظ في: التنزيلات/صائد الفيديو/$name"
+}
+
 internal fun publishPendingRow(clearPending: () -> Int, deleteRow: () -> Unit) {
     val updated = try {
         clearPending()
@@ -2460,7 +2475,23 @@ class DownloadController(
                 runCatching { resolver.delete(uri, null, null) }
                 throw e
             }
-            return SavedDownload("حُفظ في: التنزيلات/صائد الفيديو/${file.name}", uri.toString()) {
+            // Read DISPLAY_NAME back from the published row: on a name
+            // clash MediaProvider renamed it (name (1).mp4), and the
+            // success message must name the new file, not the older one.
+            val location = savedLocationMessage(file.name) {
+                resolver.query(
+                    uri,
+                    arrayOf(MediaStore.Downloads.DISPLAY_NAME),
+                    null, null, null,
+                )?.use { c ->
+                    if (c.moveToFirst()) {
+                        c.getString(
+                            c.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME),
+                        )
+                    } else null
+                }
+            }
+            return SavedDownload(location, uri.toString()) {
                 resolver.delete(uri, null, null)
             }
         }.onFailure {
