@@ -14,8 +14,8 @@ android {
         applicationId = "com.abumuadh.videohunter"
         minSdk = 29
         targetSdk = 35
-        versionCode = 49
-        versionName = "0.3.40"
+        versionCode = 50
+        versionName = "0.3.41"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
     buildFeatures { compose = true }
@@ -61,6 +61,7 @@ dependencies {
     implementation(composeBom)
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-viewmodel:2.8.3")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-savedstate:2.8.3")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui")
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")

@@ -1,5 +1,7 @@
 package com.abumuadh.videohunter
 
+import androidx.lifecycle.SavedStateHandle
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -67,7 +69,7 @@ class DownloadViewModelTest {
     @Test
     fun cancelDuringFetchInfoEndsCancelled() {
         val engine = BlockingEngine()
-        val vm = DownloadViewModel()
+        val vm = DownloadViewModel(SavedStateHandle())
         vm.attachEngine(engine)
         vm.url = "https://www.youtube.com/watch?v=abc"
         vm.start()
@@ -90,7 +92,7 @@ class DownloadViewModelTest {
     @Test
     fun arabicTextAroundLinkStartsWithLinkAlone() {
         val engine = BlockingEngine()
-        val vm = DownloadViewModel()
+        val vm = DownloadViewModel(SavedStateHandle())
         vm.attachEngine(engine)
         vm.url = "شاهد هذا https://www.youtube.com/watch?v=abc رائع"
         vm.start()
@@ -104,7 +106,7 @@ class DownloadViewModelTest {
     @Test
     fun bareLinkStartsUnchanged() {
         val engine = BlockingEngine()
-        val vm = DownloadViewModel()
+        val vm = DownloadViewModel(SavedStateHandle())
         vm.attachEngine(engine)
         vm.url = "https://www.youtube.com/watch?v=abc"
         vm.start()
@@ -117,7 +119,7 @@ class DownloadViewModelTest {
     @Test
     fun textWithoutLinkKeepsEmptyMessage() {
         val engine = BlockingEngine()
-        val vm = DownloadViewModel()
+        val vm = DownloadViewModel(SavedStateHandle())
         vm.attachEngine(engine)
         vm.url = "شاهد هذا الفيديو"
         vm.start()
@@ -129,7 +131,7 @@ class DownloadViewModelTest {
     @Test
     fun stateAndUrlSurviveRecreation() {
         val engine = BlockingEngine()
-        val vm = DownloadViewModel()
+        val vm = DownloadViewModel(SavedStateHandle())
         vm.attachEngine(engine)
         vm.url = "https://www.tiktok.com/@x/video/1"
         vm.start()
@@ -158,7 +160,7 @@ class DownloadViewModelTest {
     @Test
     fun secondShareDuringFetchInfoKeepsSingleOperation() {
         val engine = BlockingEngine()
-        val vm = DownloadViewModel()
+        val vm = DownloadViewModel(SavedStateHandle())
         vm.attachEngine(engine)
         vm.url = "https://www.youtube.com/watch?v=first"
         vm.start()
@@ -193,7 +195,7 @@ class DownloadViewModelTest {
     @Test
     fun dismissPendingSharedUrlKeepsRunningOperation() {
         val engine = BlockingEngine()
-        val vm = DownloadViewModel()
+        val vm = DownloadViewModel(SavedStateHandle())
         vm.attachEngine(engine)
         vm.url = "https://www.youtube.com/watch?v=first"
         vm.start()
@@ -210,7 +212,7 @@ class DownloadViewModelTest {
 
     @Test
     fun shareWhileIdleFillsFieldAtOnce() {
-        val vm = DownloadViewModel()
+        val vm = DownloadViewModel(SavedStateHandle())
         vm.url = "https://old.example/video"
         vm.onSharedUrl("https://www.tiktok.com/@x/video/9")
         assertEquals("https://www.tiktok.com/@x/video/9", vm.url)

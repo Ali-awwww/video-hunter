@@ -16,6 +16,7 @@ import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.compose.foundation.background
@@ -126,10 +127,11 @@ class MainActivity : ComponentActivity() {
         viewModel = ViewModelProvider(this)[DownloadViewModel::class.java]
         viewModel.attach(applicationContext)
         // Fresh create (not rotation): a shared link must reach the same
-        // ViewModel even if the field already holds an older link.
-        if (savedInstanceState == null && sharedUrl.isNotBlank()) {
-            viewModel.onSharedUrl(sharedUrl)
-        }
+        // ViewModel even if the field already holds an older link. On a
+        // restore (rotation, process death) the link comes back from the
+        // ViewModel's SavedStateHandle instead, so re-applying the intent
+        // would refill a field the user cleared or overwrite a newer link.
+        viewModel.onCreateSharedUrl(sharedUrl, restored = savedInstanceState != null)
         setContent { VideoHunterApp(viewModel) }
         thread(name = "engine-init") { initEngine(applicationContext) }
         // A process killed mid-download never runs the finally that
@@ -225,14 +227,54 @@ fun VideoHunterApp(viewModel: DownloadViewModel) {
  * changes (rotation). Recreating the Activity re-reads this same instance,
  * so an in-flight download keeps its progress and a working cancel button.
  */
-class DownloadViewModel : ViewModel() {
-    var url by mutableStateOf("")
+class DownloadViewModel(
+    private val savedStateHandle: SavedStateHandle,
+) : ViewModel() {
+    // url and pendingSharedUrl live in the SavedStateHandle, not only in
+    // memory: after process death the Activity is recreated with the
+    // original ACTION_SEND/ACTION_VIEW intent and a non-null saved state,
+    // and a plain in-memory field came back empty, losing the shared
+    // link. Every write is mirrored into the handle, so a restore brings
+    // back exactly what the field held (including a deliberate clear).
+    private val urlState = mutableStateOf(savedStateHandle.get<String>(KEY_URL) ?: "")
+    var url: String
+        get() = urlState.value
+        set(value) {
+            urlState.value = value
+            savedStateHandle[KEY_URL] = value
+        }
     var state by mutableStateOf(DownloadUiState())
         private set
     /** Link shared while busy; promoted to [url] when the operation ends. */
-    var pendingSharedUrl by mutableStateOf<String?>(null)
-        private set
+    private val pendingState =
+        mutableStateOf(savedStateHandle.get<String>(KEY_PENDING_URL))
+    var pendingSharedUrl: String?
+        get() = pendingState.value
+        private set(value) {
+            pendingState.value = value
+            savedStateHandle[KEY_PENDING_URL] = value
+        }
     private var controller: DownloadController? = null
+
+    init {
+        // A pending link restored after process death has no running
+        // operation to wait for (state starts IDLE), so promote it now
+        // instead of leaving it waiting forever.
+        pendingSharedUrl?.let {
+            url = it
+            pendingSharedUrl = null
+        }
+    }
+
+    /**
+     * The shared link of the creating intent. Applied only on a fresh
+     * create: on a restore the SavedStateHandle already holds the field
+     * as the user left it, and re-applying the (possibly older) intent
+     * link would refill a cleared field or overwrite a newer link.
+     */
+    fun onCreateSharedUrl(shared: String, restored: Boolean) {
+        if (!restored) onSharedUrl(shared)
+    }
 
     private fun onState(newState: DownloadUiState) {
         state = newState
@@ -319,6 +361,11 @@ class DownloadViewModel : ViewModel() {
     fun cancel() = controller?.cancel() ?: Unit
 
     fun chooseQuality(option: QualityOption) = controller?.chooseQuality(option) ?: Unit
+
+    private companion object {
+        const val KEY_URL = "url"
+        const val KEY_PENDING_URL = "pendingSharedUrl"
+    }
 }
 
 @Composable

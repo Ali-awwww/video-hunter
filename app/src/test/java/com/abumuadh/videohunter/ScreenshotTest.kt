@@ -1,5 +1,7 @@
 package com.abumuadh.videohunter
 
+import androidx.lifecycle.SavedStateHandle
+
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -23,7 +25,7 @@ class ScreenshotTest {
 
     @Test
     fun homeScreenPng() {
-        composeRule.setContent { VideoHunterApp(DownloadViewModel()) }
+        composeRule.setContent { VideoHunterApp(DownloadViewModel(SavedStateHandle())) }
         composeRule.waitForIdle()
         val bitmap = composeRule.onRoot().captureToImage().asAndroidBitmap()
         val dir = File("build/screenshots").apply { mkdirs() }

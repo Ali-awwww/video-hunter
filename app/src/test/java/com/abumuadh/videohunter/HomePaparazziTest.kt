@@ -1,5 +1,7 @@
 package com.abumuadh.videohunter
 
+import androidx.lifecycle.SavedStateHandle
+
 import app.cash.paparazzi.DeviceConfig
 import app.cash.paparazzi.Paparazzi
 import org.junit.Rule
@@ -14,6 +16,6 @@ class HomePaparazziTest {
 
     @Test
     fun homeScreen() {
-        paparazzi.snapshot { VideoHunterApp(DownloadViewModel()) }
+        paparazzi.snapshot { VideoHunterApp(DownloadViewModel(SavedStateHandle())) }
     }
 }

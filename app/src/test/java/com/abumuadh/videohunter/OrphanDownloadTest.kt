@@ -1,5 +1,7 @@
 package com.abumuadh.videohunter
 
+import androidx.lifecycle.SavedStateHandle
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -72,7 +74,7 @@ class OrphanDownloadTest {
     @Test
     fun leavingDuringQualityChoiceReleasesThreadAsCancelled() {
         val engine = InstantInfoEngine()
-        val vm = DownloadViewModel()
+        val vm = DownloadViewModel(SavedStateHandle())
         vm.attachEngine(engine)
         vm.url = "https://www.youtube.com/watch?v=abc"
         vm.start()
@@ -89,7 +91,7 @@ class OrphanDownloadTest {
         )
 
         // Reopening afterwards starts cleanly: the guard was released.
-        val reopened = DownloadViewModel()
+        val reopened = DownloadViewModel(SavedStateHandle())
         reopened.attachEngine(engine)
         reopened.url = "https://www.youtube.com/watch?v=abc"
         reopened.start()
