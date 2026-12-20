@@ -1029,8 +1029,35 @@ fun validateUrl(url: String): String? {
         return "يقبل التطبيق روابط http وhttps فقط."
     }
     val host = extractHost(uri) ?: return INVALID_URL_ERROR
+    if (!hasValidPort(uri)) return INVALID_URL_ERROR
     if (isLocalHost(host)) return LOCAL_URL_ERROR
     return null
+}
+
+/**
+ * True when [uri] carries no port, or a port in 1..65535. The raw
+ * authority is inspected because Java leaves a non-numeric or
+ * out-of-range port unparsed (uri.port == -1, host == null) and the
+ * host fallback used to cut at the first ':' and ignore the rest, so
+ * https://example.com:99999/x, :0 and :abc all passed validation and
+ * only failed later in the probe/yt-dlp with a generic message.
+ */
+internal fun hasValidPort(uri: URI): Boolean {
+    val authority = uri.rawAuthority ?: return false
+    val hostPort = authority.substringAfterLast('@')
+    val port = if (hostPort.startsWith("[")) {
+        val afterBracket = hostPort.substringAfter(']', missingDelimiterValue = "")
+        if (afterBracket.isEmpty()) return true
+        if (!afterBracket.startsWith(":")) return false
+        afterBracket.drop(1)
+    } else {
+        if (':' !in hostPort) return true
+        hostPort.substringAfter(':')
+    }
+    // Present but empty, non-numeric (including a second ':'), or out of
+    // range: refuse now with the invalid-link message.
+    return port.isNotEmpty() && port.all { it.isDigit() } &&
+        (port.toIntOrNull() ?: 0) in 1..65535
 }
 
 /**

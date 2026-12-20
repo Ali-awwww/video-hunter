@@ -68,6 +68,37 @@ class UrlValidationTest {
         assertNull(validateUrl("https://user:pass@www.youtube.com/watch?v=abc"))
     }
 
+    /**
+     * Regression (كونان المراجع): validateUrl never inspected the port
+     * and the host fallback cut at the first ':' ignoring the rest, so
+     * :99999, :0 and :abc passed as valid and only failed later with a
+     * generic message. A present port must now be numeric 1..65535,
+     * while legitimate hosts (IDN, underscore) and valid ports stay
+     * accepted.
+     */
+    @Test fun rejectsInvalidPortsAcceptsValidOnes() {
+        assertEquals(
+            "هذا الرابط غير صالح، تأكد منه وحاول مجددًا.",
+            validateUrl("https://example.com:99999/x"),
+        )
+        assertNotNull(validateUrl("https://example.com:0/x"))
+        assertNotNull(validateUrl("https://example.com:abc/x"))
+        assertNotNull(validateUrl("https://example.com:65536/x"))
+        assertNotNull(validateUrl("https://example.com:/x"))
+        assertNotNull(validateUrl("https://example.com:80:90/x"))
+        assertNotNull(validateUrl("https://user:pass@example.com:abc/x"))
+        assertNotNull(validateUrl("https://[2606:4700:4700::1111]:99999/x"))
+        // Valid ports, including on hosts Java leaves unparsed.
+        assertNull(validateUrl("https://example.com:8443/x"))
+        assertNull(validateUrl("https://example.com:1/x"))
+        assertNull(validateUrl("https://example.com:65535/x"))
+        assertNull(validateUrl("https://مثال.com:8443/v.mp4")) // IDN + port
+        assertNull(validateUrl("http://my_host.example.com:8080/v.mp4")) // underscore + port
+        assertNull(validateUrl("https://user:pass@example.com:8443/x"))
+        assertNull(validateUrl("https://[2606:4700:4700::1111]:8443/x"))
+        assertNull(validateUrl("https://example.com/x")) // no port at all
+    }
+
     /** Regression (كونان المراجع): a public URL redirecting into the LAN. */
     @Test fun redirectChainRejectsLocalTarget() {
         val noDns: (String) -> List<ByteArray> = { emptyList() }
