@@ -1,7 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
-    <application android:label="صائد الفيديو" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:extractNativeLibs="true" android:supportsRtl="true" android:theme="@android:style/Theme.Material.NoActionBar">
+    <!-- allowBackup=false: the app keeps no state or preferences worth
+         backing up, and the default (on, no rules) would pull filesDir
+         into cloud backup / device transfer — fallback-saved videos and
+         the extracted yt-dlp engine files — where one large video alone
+         exceeds the 25MB backup quota. -->
+    <application android:label="صائد الفيديو" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:extractNativeLibs="true" android:allowBackup="false" android:supportsRtl="true" android:theme="@android:style/Theme.Material.NoActionBar">
         <!-- singleTask: sharing a second link while a download runs must reuse
              this instance (onNewIntent) instead of opening a second screen
              with its own ViewModel/controller and a parallel download. -->
