@@ -218,4 +218,24 @@ class QualityOptionsTest {
         )
         assertEquals(listOf("new.mp4", "mid.mp4", "old.mp4"), sortDownloads(items).map { it.name })
     }
+
+    @Test
+    fun fractionalFpsRoundedNotTruncated() {
+        // Regression (كونان المراجع، task_61dd57f42f4166b7da048120e25a4a12):
+        // the detail line used fps.toInt(), so yt-dlp's common 59.94 read
+        // «59 إطار/ثانية» and 119.88 read 119 instead of rounding to 60/120.
+        val meta = parseInfoJson(
+            """
+            {"title":"T","extractor_key":"Youtube","duration":60,"formats":[
+              {"format_id":"299","height":1080,"width":1920,"fps":59.94,"vcodec":"avc1","acodec":"none","filesize":50000000,"ext":"mp4"},
+              {"format_id":"315","height":2160,"width":3840,"fps":119.88,"vcodec":"vp9","acodec":"none","filesize":90000000,"ext":"webm"}
+            ]}
+            """.trimIndent(),
+        )
+        val options = buildQualityOptions(meta)
+        val row1080 = options.single { it.label == "1080p" }
+        val row2160 = options.single { it.label == "2160p" }
+        assertTrue(row1080.detail, row1080.detail.contains("60 إطار/ثانية"))
+        assertTrue(row2160.detail, row2160.detail.contains("120 إطار/ثانية"))
+    }
 }

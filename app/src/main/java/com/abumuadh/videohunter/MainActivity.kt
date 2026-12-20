@@ -87,6 +87,7 @@ import java.net.URL
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1474,7 +1475,9 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
                 else "[height<=$height]"
             val detail = listOfNotNull(
                 if (best.width > 0) "${best.width}×$height" else null,
-                if (best.fps >= 50) "${best.fps.toInt()} إطار/ثانية" else null,
+                // Round, never truncate: yt-dlp's common 59.94/119.88
+                // must read 60/120 إطار/ثانية, not 59/119.
+                if (best.fps >= 50) "${best.fps.roundToInt()} إطار/ثانية" else null,
                 formatSize(size)?.let { "نحو $it" },
             ).joinToString(" • ").ifBlank { "جودة ${shortSide}p" }
             // When another row shares this p-label, name the orientation
