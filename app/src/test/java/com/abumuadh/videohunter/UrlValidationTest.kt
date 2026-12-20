@@ -153,9 +153,9 @@ class UrlValidationTest {
     /**
      * Regression (كونان المراجع): the redirect chain had no cancel check
      * between hops and no overall deadline, so 10 slow hops could hold
-     * the app ~100s after cancel. Cancel stops it before the next hop,
-     * and the deadline bounds the whole chain (best effort: returns
-     * null, leaving the hop to yt-dlp as an unprobeable hop does).
+     * the app ~100s after cancel. Cancel stops it before the next hop
+     * (null; the caller ends CANCELLED), and the deadline bounds the
+     * whole chain — fail-closed since 0.3.43, see the next test.
      */
     @Test fun redirectChainHonoursCancelAndDeadline() {
         val noDns: (String) -> List<ByteArray> = { emptyList() }
@@ -173,14 +173,56 @@ class UrlValidationTest {
         ) { probes++; 302 to "https://example.com/next$probes" })
         assertEquals(2, probes)
         // Deadline: fake clock advances 6s per probe, 20s budget stops
-        // the chain well before 10 hops.
+        // the chain well before 10 hops, with an error, not null.
         probes = 0
         var clock = 0L
-        assertNull(checkRedirectChain(
-            "https://example.com/v", resolve = noDns,
-            deadlineMs = 20_000, nowMs = { clock },
-        ) { probes++; clock += 6_000; 302 to "https://example.com/next$probes" })
+        assertEquals(
+            "تعذّر التحقق من الرابط، حاول مجددًا.",
+            checkRedirectChain(
+                "https://example.com/v", resolve = noDns,
+                deadlineMs = 20_000, nowMs = { clock },
+            ) { probes++; clock += 6_000; 302 to "https://example.com/next$probes" },
+        )
         assertTrue("deadline stopped chain early (probes=$probes)", probes in 1..5)
+    }
+
+    /**
+     * Regression (كونان المراجع): deadline expiry used to return null
+     * exactly like cancel, and the caller treated null as no error, so a
+     * slow chain (each probe ~3s) exhausted the 20s deadline before its
+     * later hops were checked and yt-dlp then followed the unverified
+     * remainder into the local network. Expiry with hops still
+     * unverified now refuses (fail-closed); cancel still returns null.
+     */
+    @Test fun slowRedirectChainTimesOutClosedBeforeLocalHop() {
+        val noDns: (String) -> List<ByteArray> = { emptyList() }
+        var clock = 0L
+        var probedLocal = false
+        val error = checkRedirectChain(
+            "https://example.com/hop0", resolve = noDns,
+            deadlineMs = 20_000, nowMs = { clock },
+        ) { url ->
+            clock += 3_000 // every probe is slow
+            val hop = url.substringAfterLast("hop").toInt()
+            when {
+                hop >= 8 -> { probedLocal = true; 302 to "http://192.168.1.1/admin" }
+                else -> 302 to "https://example.com/hop${hop + 1}"
+            }
+        }
+        // Refused with the retry error, and the local hop was never
+        // reached, let alone passed through unchecked.
+        assertEquals("تعذّر التحقق من الرابط، حاول مجددًا.", error)
+        assertFalse(probedLocal)
+        // The same chain fast enough is still refused at the local hop
+        // itself, and a verified end within the deadline still passes.
+        assertNotNull(checkRedirectChain(
+            "https://example.com/hop8", resolve = noDns,
+        ) { 302 to "http://192.168.1.1/admin" })
+        clock = 0L
+        assertNull(checkRedirectChain(
+            "https://example.com/hop0", resolve = noDns,
+            deadlineMs = 20_000, nowMs = { clock },
+        ) { clock += 3_000; 200 to null })
     }
 
     @Test fun formatsDuration() {

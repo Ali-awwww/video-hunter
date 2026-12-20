@@ -1018,6 +1018,7 @@ fun extractUrlFromText(text: String): String? {
 }
 
 private const val LOCAL_URL_ERROR = "روابط الشبكة المحلية غير مدعومة."
+private const val REDIRECT_TIMEOUT_ERROR = "تعذّر التحقق من الرابط، حاول مجددًا."
 private const val INVALID_URL_ERROR = "هذا الرابط غير صالح، تأكد منه وحاول مجددًا."
 
 /** Returns an Arabic error message, or null when the URL is acceptable. */
@@ -1183,9 +1184,12 @@ internal fun isNonPublicIpv6(host: String): Boolean {
  * Follows the redirect chain of [url] (without handing it to yt-dlp, which
  * would follow redirects into the LAN unchecked) and returns an Arabic
  * error when any hop lands on, or resolves to, a non-public address.
- * Best effort: a hop
- * that cannot be probed (offline, probe refused, timeout) does not block
- * the download, it just leaves that hop to yt-dlp as before.
+ * Best effort: a hop that cannot be probed at all (offline, probe
+ * refused) does not block the download, it just leaves that hop to
+ * yt-dlp as before. The overall deadline is different: a chain too slow
+ * to verify within it is refused (fail-closed), because letting yt-dlp
+ * follow the unverified remainder is exactly the local-network hole
+ * this check exists to close.
  */
 internal fun checkRedirectChain(
     url: String,
@@ -1199,14 +1203,18 @@ internal fun checkRedirectChain(
     // Cancel and an overall deadline bound the whole chain: each probe
     // alone may take ~10s (5s connect + 5s read) over up to 10 hops, so
     // a slow or hung server used to keep the app busy ~100s after the
-    // user pressed cancel. Stopping returns null (best effort as with an
-    // unprobeable hop); the caller re-checks its cancelled flag and ends
-    // CANCELLED instead of downloading.
+    // user pressed cancel. The two stops are not the same, though:
+    // cancel returns null and the caller re-checks its cancelled flag
+    // and ends CANCELLED, while a deadline that expires with hops still
+    // unverified returns an error (fail-closed) — a slow chain used to
+    // exhaust the deadline before its later hops were checked and then
+    // be followed by yt-dlp unchecked, into the local network included.
     val startedAt = nowMs()
-    fun stopped() = isCancelled() || nowMs() - startedAt >= deadlineMs
+    fun deadlineExceeded() = nowMs() - startedAt >= deadlineMs
     var current = url
     repeat(maxHops) {
-        if (stopped()) return null
+        if (isCancelled()) return null
+        if (deadlineExceeded()) return REDIRECT_TIMEOUT_ERROR
         // A public name can still resolve into the LAN (split DNS, DNS
         // rebinding): classify every resolved address before probing, so
         // the probe itself never touches a local target either.
@@ -1215,13 +1223,22 @@ internal fun checkRedirectChain(
             val resolved = runCatching { resolve(host) }.getOrDefault(emptyList())
             if (resolved.any { isNonPublicResolved(it) }) return LOCAL_URL_ERROR
         }
-        if (stopped()) return null
-        val (code, location) = runCatching { open(current) }.getOrNull() ?: return null
-        if (stopped()) return null
+        if (isCancelled()) return null
+        if (deadlineExceeded()) return REDIRECT_TIMEOUT_ERROR
+        val (code, location) = runCatching { open(current) }.getOrNull()
+            ?: return if (!isCancelled() && deadlineExceeded()) {
+                REDIRECT_TIMEOUT_ERROR
+            } else {
+                null
+            }
+        if (isCancelled()) return null
+        // A verified end of chain (no redirect) is safe however long the
+        // probe took; only unverified remaining hops fail closed.
         if (code !in 300..399 || location.isNullOrBlank()) return null
         val next = runCatching { URI(current).resolve(location).toString() }
             .getOrNull() ?: return null
         validateUrl(next)?.let { return it }
+        if (deadlineExceeded()) return REDIRECT_TIMEOUT_ERROR
         current = next
     }
     return "هذا الرابط يعيد التوجيه مرات كثيرة جدًا، تأكد منه وحاول مجددًا."
