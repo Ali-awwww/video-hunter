@@ -1955,7 +1955,22 @@ internal class DownloadProgressAggregator(
             // held the bar at ~91% until the merge in that case).
             val unseen = maxFiles - (fileIndex + 1)
             if (unseen > 0) total += knownTotal * 0.10 * unseen
-            return (fileDownloaded.values.sum() / total).toFloat().coerceIn(0f, 0.99f)
+            var downloaded = fileDownloaded.values.sum()
+            if (fileIndex !in fileTotals) {
+                // The current file has been seen (its Destination line
+                // arrived) but never reported its total — e.g. the audio
+                // track after a video file that did report. Without a
+                // reserve the denominator is the finished video alone and
+                // the numerator already complete, so the first audio line
+                // read 99% and the peak clamp held it there for the whole
+                // audio download. Reserve the same ~tenth estimate an
+                // unseen file gets, credited by this file's own raw
+                // progress, so the bar moves through the audio instead.
+                val estimate = knownTotal * 0.10
+                total += estimate
+                downloaded += estimate * lastRaw
+            }
+            return (downloaded / total).toFloat().coerceIn(0f, 0.99f)
         }
         // No sizes reported: equal weight per file.
         return ((fileIndex + lastRaw) / maxFiles).coerceIn(0f, 0.99f)

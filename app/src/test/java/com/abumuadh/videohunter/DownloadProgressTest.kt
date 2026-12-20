@@ -262,6 +262,37 @@ class DownloadProgressTest {
     }
 
     @Test
+    fun secondFileWithoutTotalDoesNotJumpTo99AtItsStart() {
+        // Regression (كونان المراجع): the video file reported its total
+        // but the audio file never did. The denominator was the finished
+        // video alone and the numerator already complete, so the first
+        // audio line read 99% and the peak clamp held it there for the
+        // whole audio download. A seen file without a total now gets the
+        // same ~tenth reserve an unseen file gets, credited by its own
+        // raw progress.
+        val aggregator = DownloadProgressAggregator(expectedFiles = 2)
+        val updates = listOf(
+            aggregator.onCallback(0f, "[download] Destination: /tmp/video.f137.mp4"),
+            aggregator.onCallback(0.5f, "[download]  50.0% of  100.00MiB at 5.00MiB/s ETA 00:10"),
+            aggregator.onCallback(1f, "[download] 100% of  100.00MiB in 00:20"),
+            aggregator.onCallback(0f, "[download] Destination: /tmp/video.f140.m4a"),
+            // No total size on the audio file's lines at all.
+            aggregator.onCallback(0.1f, "[download]  10.0% at 1.00MiB/s ETA 00:08"),
+            aggregator.onCallback(0.5f, "[download]  50.0% at 1.00MiB/s ETA 00:04"),
+            aggregator.onCallback(1f, "[download] 100% in 00:08"),
+        )
+
+        assertMonotonic(updates)
+        assertEquals(DownloadStage.AUDIO, updates[4].stage)
+        // Early and mid audio: still moving, nowhere near the 99% cap.
+        assertTrue("audio start below 99%", updates[4].progress < 0.95f)
+        assertTrue("audio mid below 99%", updates[5].progress < 0.99f)
+        assertTrue("bar moves during audio", updates[5].progress > updates[4].progress)
+        // Only at the very end of the audio does it reach the cap.
+        assertEquals(0.99f, updates[6].progress, 0.0001f)
+    }
+
+    @Test
     fun retryOfSameFileDoesNotAdvanceStageOrDropProgress() {
         val aggregator = DownloadProgressAggregator(expectedFiles = 2)
         val updates = listOf(
