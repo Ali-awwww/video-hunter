@@ -21,6 +21,17 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
+            <!-- VIEW/BROWSABLE: tapping an http(s) video link in another app
+                 offers Video Hunter in the chooser; extractSharedUrl takes
+                 intent.dataString and onSharedUrl fills the field (or keeps
+                 it pending while a download runs, never in parallel). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>
