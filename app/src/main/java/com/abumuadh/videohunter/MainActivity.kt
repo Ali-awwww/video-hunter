@@ -1036,6 +1036,12 @@ fun extractUrlFromText(text: String): String? {
         '.', ',', ';', ':', '!', '?', '…',
         '،', '؛', '؟', '۔',
         '"', '\'', '`', '«', '»', '‹', '›', '“', '”', '‘', '’',
+        // Markdown emphasis wrappers (**bold**, _italic_, ~~strike~~)
+        // shared around a link: the trailing run belongs to the
+        // formatting, not the URL — left in, it passes validateUrl and
+        // then fails yt-dlp on the mangled path. Only the trailing run
+        // is stripped; marks inside the URL are untouched.
+        '*', '_', '~',
     )
     val bracketPairs = mapOf(')' to '(', ']' to '[', '}' to '{', '>' to '<')
     while (url.isNotEmpty()) {

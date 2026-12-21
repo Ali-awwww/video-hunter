@@ -86,6 +86,32 @@ class UrlExtractionTest {
         assertNull(validateUrl(extractUrlFromText("الصق Http://youtu.be/abc123 هنا")!!))
     }
 
+    @Test fun markdownEmphasisAroundLink() {
+        // Regression (كونان المراجع، task_47e436d1c820fa2ad13878816e3b3b00):
+        // a link shared as **url** or _url_ was extracted with the closing
+        // markdown marks still attached, passed validateUrl, then failed
+        // yt-dlp on the mangled path.
+        assertEquals("https://youtu.be/abc", extractUrlFromText("**https://youtu.be/abc**"))
+        assertEquals("https://youtu.be/abc", extractUrlFromText("_https://youtu.be/abc_"))
+        assertEquals("https://youtu.be/abc", extractUrlFromText("~~https://youtu.be/abc~~"))
+        assertEquals(
+            "https://youtu.be/abc",
+            extractUrlFromText("شاهد **https://youtu.be/abc** الآن"),
+        )
+        // Stacked with sentence punctuation, both come off.
+        assertEquals("https://youtu.be/abc", extractUrlFromText("**https://youtu.be/abc**."))
+        // A legitimate link with marks inside it is unchanged.
+        assertEquals(
+            "https://example.com/my_video~1",
+            extractUrlFromText("https://example.com/my_video~1"),
+        )
+        assertEquals(
+            "https://www.youtube.com/watch?v=a_b-c",
+            extractUrlFromText("شاهد https://www.youtube.com/watch?v=a_b-c الآن"),
+        )
+        assertNull(validateUrl(extractUrlFromText("**https://youtu.be/abc**")!!))
+    }
+
     @Test fun noLinkReturnsNull() {
         assertNull(extractUrlFromText("لا يوجد رابط هنا"))
         assertNull(extractUrlFromText(""))
