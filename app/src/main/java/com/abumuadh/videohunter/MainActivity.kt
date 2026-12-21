@@ -1515,7 +1515,15 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
         )
         .forEach { best ->
             val height = best.height
-            val size = best.sizeBytes + if (best.hasAudio) 0 else bestAudioSize
+            // A total-size estimate only when every part of it is known:
+            // with the video size unknown (sizeBytes 0) the sum was the
+            // audio track alone, shown as «نحو» the whole download — a
+            // 1080p row reading a few megabytes. Unknown video size, or
+            // a needed separate audio track of unknown size, hides the
+            // size from the detail instead of understating it.
+            val size = if (best.sizeBytes > 0 && (best.hasAudio || bestAudioSize > 0)) {
+                best.sizeBytes + if (best.hasAudio) 0 else bestAudioSize
+            } else 0
             // The p-label is the short side by convention: a portrait
             // 1080×1920 reel is 1080p, not 1920p. Full dimensions stay in
             // the detail line, and the selector caps BOTH dimensions of

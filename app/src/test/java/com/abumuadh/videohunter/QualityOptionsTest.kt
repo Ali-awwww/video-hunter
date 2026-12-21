@@ -275,4 +275,53 @@ class QualityOptionsTest {
         assertTrue(row1080.detail, row1080.detail.contains("60 إطار/ثانية"))
         assertTrue(row2160.detail, row2160.detail.contains("120 إطار/ثانية"))
     }
+
+    @Test
+    fun unknownVideoSizeHidesTotalInsteadOfShowingAudioAlone() {
+        // Regression (كونان المراجع، task_ab79ba077a2b082d9ed325d03791908c):
+        // with filesize/filesize_approx absent the video sizeBytes is 0,
+        // and adding bestAudioSize showed «نحو» the audio track alone as
+        // if it were the whole download — a 1080p row of a few megabytes.
+        val meta = VideoMeta(
+            "t", "p", 60,
+            listOf(
+                FormatInfo(height = 1080, width = 1920, fps = 30.0, sizeBytes = 0, hasVideo = true, hasAudio = false, ext = "mp4"),
+                FormatInfo(height = 720, width = 1280, fps = 30.0, sizeBytes = 20_000_000, hasVideo = true, hasAudio = false, ext = "mp4"),
+                FormatInfo(height = 0, width = 0, sizeBytes = 3_000_000, hasVideo = false, hasAudio = true, ext = "m4a"),
+            ),
+        )
+        val options = buildQualityOptions(meta)
+        val row1080 = options.single { it.label == "1080p" }
+        assertTrue(row1080.detail, "نحو" !in row1080.detail)
+        assertTrue(row1080.detail, "ميغابايت" !in row1080.detail)
+        assertTrue(row1080.detail, row1080.detail.contains("1920×1080"))
+        // Known video + known audio still shows the summed estimate.
+        val row720 = options.single { it.label == "720p" }
+        assertTrue(row720.detail, row720.detail.contains("نحو 23 ميغابايت"))
+
+        // Known video needing a separate audio track of unknown size:
+        // the video alone would understate the total, so hide it too.
+        val unknownAudio = buildQualityOptions(
+            VideoMeta(
+                "t", "p", 60,
+                listOf(
+                    FormatInfo(height = 1080, width = 1920, fps = 30.0, sizeBytes = 50_000_000, hasVideo = true, hasAudio = false, ext = "mp4"),
+                    FormatInfo(height = 0, width = 0, sizeBytes = 0, hasVideo = false, hasAudio = true, ext = "m4a"),
+                ),
+            ),
+        )
+        val row = unknownAudio.single { it.label == "1080p" }
+        assertTrue(row.detail, "نحو" !in row.detail)
+
+        // A merged format with known size needs no audio part: shown.
+        val merged = buildQualityOptions(
+            VideoMeta(
+                "t", "p", 60,
+                listOf(
+                    FormatInfo(height = 360, width = 640, fps = 30.0, sizeBytes = 8_000_000, hasVideo = true, hasAudio = true, ext = "mp4"),
+                ),
+            ),
+        )
+        assertTrue(merged.single { it.label == "360p" }.detail.contains("نحو 8 ميغابايت"))
+    }
 }
