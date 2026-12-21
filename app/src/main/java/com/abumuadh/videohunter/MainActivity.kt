@@ -787,6 +787,19 @@ internal class PlayerPollLoop(
     }
 }
 
+/**
+ * Whether a poll tick may write the player's real position into the
+ * slider state. While the user drags the seek slider the preview
+ * position is theirs: a tick writing currentPosition mid-drag snapped
+ * the thumb back to the pre-seek spot and fought the drag. Pure for
+ * tests.
+ */
+internal fun playerPollWritesPosition(
+    prepared: Boolean,
+    completed: Boolean,
+    dragging: Boolean,
+): Boolean = prepared && !completed && !dragging
+
 /** Light in-app player: play/pause, seek slider, fullscreen toggle, back. */
 @Composable
 private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
@@ -819,6 +832,10 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
     // reset-to-start saved state within one tick and reopen the video
     // paused at the end instead of replaying it from the beginning.
     var completed by remember { mutableStateOf(false) }
+    // True while the user drags the seek slider: the poll loop must not
+    // overwrite the drag preview with the real position (thumb snap-back),
+    // and the seek itself happens once, on release.
+    var dragging by remember { mutableStateOf(false) }
     // Arabic playback-error message; non-null stops the controls below
     // from pretending the file can still play.
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -860,7 +877,7 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
             remove = { runnable -> handler.removeCallbacks(runnable) },
             intervalMs = 500,
         ) {
-            if (prepared && !completed) videoView?.let {
+            if (playerPollWritesPosition(prepared, completed, dragging)) videoView?.let {
                 positionMs = it.currentPosition
                 if (it.duration > 0) durationMs = it.duration
                 isPlaying = it.isPlaying
@@ -946,11 +963,19 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
             enabled = errorMessage == null,
             value = if (durationMs > 0) positionMs.toFloat() / durationMs else 0f,
             onValueChange = { fraction ->
+                // Preview only while dragging: no seekTo per movement
+                // (a stream of seeks), and dragging stops the poll loop
+                // from snapping the thumb back mid-drag.
+                dragging = true
                 if (durationMs > 0) {
-                    val target = (fraction * durationMs).toInt()
-                    videoView?.seekTo(target)
-                    positionMs = target
+                    positionMs = (fraction * durationMs).toInt()
                     completed = false
+                }
+            },
+            onValueChangeFinished = {
+                if (dragging) {
+                    dragging = false
+                    if (durationMs > 0) videoView?.seekTo(positionMs)
                 }
             },
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = "شريط تقدم الفيديو" },
