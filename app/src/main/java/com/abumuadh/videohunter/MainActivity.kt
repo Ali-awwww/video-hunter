@@ -1469,6 +1469,22 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
     val bestAudioSize = formats.filter { !it.hasVideo && it.hasAudio }
         .maxOfOrNull { it.sizeBytes } ?: 0
     val hasSeparateAudio = formats.any { !it.hasVideo && it.hasAudio }
+    // Audio-only source: every format is audio, so the automatic-best
+    // row (bv*+ba/b) and the audio-only row (ba) would both download
+    // the same best audio — two identical choices, and the best row
+    // even claimed a second file was possible. Offer the single honest
+    // audio row instead. Unknown formats (empty) keep best+audio,
+    // since the source may still turn out to have video.
+    if (formats.isNotEmpty() && formats.none { it.hasVideo }) {
+        return listOf(
+            QualityOption(
+                label = "صوت فقط",
+                detail = formatSize(bestAudioSize)?.let { "نحو $it" } ?: "ملف صوتي خفيف",
+                selector = "ba",
+                audioOnly = true,
+            ),
+        )
+    }
     // Two files are certain only when a separate audio format really
     // exists for `+ba` to pick; otherwise the selector may fall back to
     // a single merged file, so progress must assume one file and only

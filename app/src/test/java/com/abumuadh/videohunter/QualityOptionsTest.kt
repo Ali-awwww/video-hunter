@@ -324,4 +324,34 @@ class QualityOptionsTest {
         )
         assertTrue(merged.single { it.label == "360p" }.detail.contains("نحو 8 ميغابايت"))
     }
+
+    @Test
+    fun audioOnlySourceOffersSingleAudioRow() {
+        // Regression (كونان المراجع، task_b3989a5c891be304fb0848cee06ba4ce):
+        // when every format is audio, «أفضل جودة تلقائيًا» (bv*+ba/b,
+        // secondFilePossible=true) and «صوت فقط» (ba) both downloaded
+        // the same best audio — two identical rows.
+        val options = buildQualityOptions(
+            VideoMeta(
+                "t", "p", 60,
+                listOf(
+                    FormatInfo(height = 0, width = 0, sizeBytes = 3_000_000, hasVideo = false, hasAudio = true, ext = "m4a"),
+                    FormatInfo(height = 0, width = 0, sizeBytes = 1_500_000, hasVideo = false, hasAudio = true, ext = "webm"),
+                ),
+            ),
+        )
+        assertEquals(1, options.size)
+        val only = options.single()
+        assertEquals("صوت فقط", only.label)
+        assertEquals("ba", only.selector)
+        assertTrue(only.audioOnly)
+        assertEquals(1, only.expectedFiles)
+        assertTrue("no second file possible", !only.secondFilePossible)
+        assertTrue(only.detail, only.detail.contains("نحو 3 ميغابايت"))
+
+        // Unknown formats still offer best+audio: the source may yet
+        // turn out to have video.
+        val unknown = buildQualityOptions(VideoMeta("t", "p", 1, emptyList()))
+        assertEquals(listOf("أفضل جودة تلقائيًا", "صوت فقط"), unknown.map { it.label })
+    }
 }
