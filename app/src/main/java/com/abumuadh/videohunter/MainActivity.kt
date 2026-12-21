@@ -422,9 +422,18 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
             }
         }
     }
-    // Refresh the library on entry and after each completed download.
+    // Refresh the library on first mount whatever the download phase:
+    // downloads/libraryLoading are plain remember, so an activity
+    // recreation (language/theme/font-size change) restarts them
+    // empty/loading while the surviving ViewModel may still hold
+    // FAILED or CANCELLED — gating the entry refresh on the phase
+    // would then never query and «جارٍ تحميل…» would stick with the
+    // refresh button disabled. A completed download refreshes again.
+    LaunchedEffect(Unit) {
+        refreshLibrary()
+    }
     LaunchedEffect(state.phase) {
-        if (state.phase == Phase.DONE || state.phase == Phase.IDLE) {
+        if (state.phase == Phase.DONE) {
             refreshLibrary()
         }
     }

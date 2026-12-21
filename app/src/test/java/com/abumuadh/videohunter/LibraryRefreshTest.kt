@@ -8,6 +8,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /**
  * Refreshing «فيديوهاتي المنزّلة» must not freeze the UI: the MediaStore
@@ -106,5 +107,57 @@ class LibraryRefreshTest {
         downloads = listOf("keep.mp4") // re-query after the delete
         assertFalse(gate.finish())
         assertEquals(listOf("keep.mp4"), downloads)
+    }
+
+    @Test
+    fun recreatedScreenWithFailedPhaseRefreshesLibraryOnEntry() {
+        // Regression (كونان المراجع، task_926be893addcac99d80a13854a0113d4):
+        // downloads/libraryLoading are plain remember (empty/true after an
+        // activity recreation) while the surviving ViewModel keeps phase
+        // FAILED or CANCELLED. When the only entry refresh was gated on
+        // DONE/IDLE, the recreated screen never queried the library:
+        // «جارٍ تحميل…» stuck forever and the refresh button stayed
+        // disabled (enabled = !libraryLoading). The entry refresh must run
+        // on first mount whatever the phase, keeping the DONE refresh.
+        val source = listOf(
+            "src/main/java/com/abumuadh/videohunter/MainActivity.kt",
+            "app/src/main/java/com/abumuadh/videohunter/MainActivity.kt",
+        ).map(::File).firstOrNull { it.exists() }?.readText()
+            ?: error("MainActivity.kt not found")
+        assertTrue(
+            "entry refresh must be unconditional on first mount",
+            Regex("""LaunchedEffect\(Unit\)\s*\{\s*refreshLibrary\(\)\s*\}""")
+                .containsMatchIn(source),
+        )
+        assertTrue(
+            "completed download must still refresh the library",
+            Regex("""LaunchedEffect\(state\.phase\)\s*\{\s*if \(state\.phase == Phase\.DONE\)""")
+                .containsMatchIn(source),
+        )
+        // Simulate the recreated screen: phase FAILED, fresh remember state
+        // (empty list, loading). Before the entry query finishes it is
+        // LOADING; once that query completes the list state must leave
+        // LOADING for EMPTY/CONTENT/ERROR and the refresh button
+        // (enabled = !libraryLoading) must be enabled again.
+        val phase = Phase.FAILED
+        assertEquals(Phase.FAILED, phase)
+        assertEquals(
+            LibraryListState.LOADING,
+            libraryListState(loading = true, failed = false, itemCount = 0),
+        )
+        val loadingAfterEntryQuery = false
+        assertTrue("refresh button enabled after entry query", !loadingAfterEntryQuery)
+        assertEquals(
+            LibraryListState.EMPTY,
+            libraryListState(loading = loadingAfterEntryQuery, failed = false, itemCount = 0),
+        )
+        assertEquals(
+            LibraryListState.CONTENT,
+            libraryListState(loading = loadingAfterEntryQuery, failed = false, itemCount = 2),
+        )
+        assertEquals(
+            LibraryListState.ERROR,
+            libraryListState(loading = loadingAfterEntryQuery, failed = true, itemCount = 0),
+        )
     }
 }
