@@ -52,6 +52,27 @@ class UrlValidationTest {
         assertNotNull(validateUrl("http://[fe80::1%25eth0]/v.mp4"))
     }
 
+    /**
+     * Regression (كونان المراجع): the translated ::ffff:0:0/96 form and
+     * the non-global 2001:2::/48, 2001:20::/28 and 3fff::/20 ranges
+     * passed validateUrl, so [::ffff:0:7f00:1] reached 127.0.0.1.
+     * The translated form is classified by its embedded IPv4, like the
+     * mapped form; an ordinary public address stays accepted.
+     */
+    @Test fun rejectsTranslatedAndNonGlobalIpv6() {
+        assertNotNull(validateUrl("http://[::ffff:0:7f00:1]/v.mp4")) // embeds 127.0.0.1
+        assertNotNull(validateUrl("http://[::ffff:0:c0a8:101]/v.mp4")) // embeds 192.168.1.1
+        assertNotNull(validateUrl("http://[2001:2::1]/v.mp4")) // benchmarking /48
+        assertNotNull(validateUrl("http://[2001:20::1]/v.mp4")) // ORCHIDv2 /28
+        assertNotNull(validateUrl("http://[2001:2f::1]/v.mp4")) // ORCHIDv2 edge
+        assertNotNull(validateUrl("http://[3fff::1]/v.mp4")) // documentation /20
+        assertNotNull(validateUrl("http://[3fff:fff::1]/v.mp4")) // documentation edge
+        // Classified by the embedded address, not refused wholesale:
+        // ::ffff:0:808:808 embeds the public 8.8.8.8.
+        assertNull(validateUrl("http://[::ffff:0:808:808]/v.mp4"))
+        assertNull(validateUrl("https://[2606:4700:4700::1111]/v.mp4"))
+    }
+
     @Test fun acceptsPublicAddresses() {
         assertNull(validateUrl("http://8.8.8.8/v.mp4"))
         assertNull(validateUrl("http://172.32.0.1/v.mp4")) // just outside 172.16/12

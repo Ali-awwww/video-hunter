@@ -1410,6 +1410,14 @@ internal fun isNonPublicIpv6(host: String): Boolean {
     // 2001:db8::/32 documentation, 100::/64 discard-only.
     if (byte(0) == 0x20 && byte(1) == 0x01 && byte(2) == 0x0D && byte(3) == 0xB8) return true
     if (byte(0) == 0x01 && (1..7).all { byte(it) == 0 }) return true
+    // Non-global special ranges: 2001:2::/48 benchmarking,
+    // 2001:20::/28 ORCHIDv2 (second group 0020..002f) and
+    // 3fff::/20 documentation (second group 0000..0fff).
+    if (byte(0) == 0x20 && byte(1) == 0x01 && byte(2) == 0 && byte(3) == 0x02 &&
+        byte(4) == 0 && byte(5) == 0
+    ) return true
+    if (byte(0) == 0x20 && byte(1) == 0x01 && byte(2) == 0 && byte(3) and 0xF0 == 0x20) return true
+    if (byte(0) == 0x3F && byte(1) == 0xFF && byte(2) and 0xF0 == 0) return true
     // Local-use NAT64 64:ff9b:1::/48 reaches whatever the local translator
     // maps it to, including the LAN: refuse the whole prefix.
     if (byte(0) == 0x00 && byte(1) == 0x64 && byte(2) == 0xFF && byte(3) == 0x9B &&
@@ -1425,10 +1433,13 @@ internal fun isNonPublicIpv6(host: String): Boolean {
         val v4 = (12..15).fold(0L) { acc, i -> (acc shl 8) or byte(i).toLong() }
         return isNonPublicIpv4(v4 xor 0xFFFF_FFFFL)
     }
-    // Embedded IPv4: ::ffff:a.b.c.d, ::a.b.c.d and NAT64 64:ff9b::a.b.c.d
-    // are only as public as the address they embed.
+    // Embedded IPv4: ::ffff:a.b.c.d, the translated ::ffff:0:0/96 form
+    // (::ffff:0:7f00:1 embeds 127.0.0.1), ::a.b.c.d and NAT64
+    // 64:ff9b::a.b.c.d are only as public as the address they embed.
     val embedded = when {
         (0..9).all { byte(it) == 0 } && byte(10) == 0xFF && byte(11) == 0xFF -> true
+        (0..7).all { byte(it) == 0 } && byte(8) == 0xFF && byte(9) == 0xFF &&
+            byte(10) == 0 && byte(11) == 0 -> true
         (0..11).all { byte(it) == 0 } -> true
         byte(0) == 0x00 && byte(1) == 0x64 && byte(2) == 0xFF && byte(3) == 0x9B &&
             (4..11).all { byte(it) == 0 } -> true
