@@ -2613,7 +2613,11 @@ class DownloadController(
      */
     @Volatile private var ownProcessId: String? = null
     @Volatile private var cancelled = false
-    @Volatile private var chosenQuality: QualityOption? = null
+    // Atomic so the first quality tap wins: rows stay enabled while the
+    // phase is CHOOSING_QUALITY, and a fast accidental second tap on
+    // another row used to overwrite the first choice before the
+    // download thread woke and read it, downloading the wrong quality.
+    private val chosenQuality = AtomicReference<QualityOption?>(null)
     @Volatile private var qualityLatch: java.util.concurrent.CountDownLatch? = null
 
     fun cancel() {
@@ -2622,10 +2626,13 @@ class DownloadController(
         ownProcessId?.let { engine.cancel(it) }
     }
 
-    /** User picked a quality row; releases the waiting download thread. */
+    /** User picked a quality row; releases the waiting download thread.
+     * Only the first pick counts: a second tap before the phase moves
+     * on must not replace it. */
     fun chooseQuality(option: QualityOption) {
-        chosenQuality = option
-        qualityLatch?.countDown()
+        if (chosenQuality.compareAndSet(null, option)) {
+            qualityLatch?.countDown()
+        }
     }
 
     /** False when another operation already owns the process-wide guard. */
@@ -2713,7 +2720,7 @@ class DownloadController(
         if (qualityChooser != null) {
             chosen = qualityChooser.invoke(options)
         } else {
-            chosenQuality = null
+            chosenQuality.set(null)
             val latch = java.util.concurrent.CountDownLatch(1)
             qualityLatch = latch
             state = state.copy(phase = Phase.CHOOSING_QUALITY, qualityOptions = options)
@@ -2722,11 +2729,11 @@ class DownloadController(
             // cancelled check above and the latch assignment would count
             // down a latch that did not exist yet and hang this thread
             // forever with no UI left to release it.
-            while (!cancelled && chosenQuality == null) {
+            while (!cancelled && chosenQuality.get() == null) {
                 if (latch.await(250, java.util.concurrent.TimeUnit.MILLISECONDS)) break
             }
             qualityLatch = null
-            chosen = chosenQuality
+            chosen = chosenQuality.get()
         }
         if (cancelled || chosen == null) {
             emit(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل.", qualityOptions = emptyList()))
