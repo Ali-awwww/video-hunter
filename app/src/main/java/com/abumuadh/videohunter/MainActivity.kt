@@ -448,6 +448,18 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
             refreshLibrary()
         }
     }
+    // Playing from the library while info is fetched used to hide the
+    // quality rows and the cancel button when CHOOSING_QUALITY arrived:
+    // the download thread waited on the quality latch with no UI in the
+    // player to choose or cancel. Return home the moment the choice is
+    // needed (also covers tapping play during CHOOSING_QUALITY itself,
+    // since this effect re-runs when playing changes). Watching during
+    // the other busy phases stays allowed: nothing waits on the user.
+    LaunchedEffect(state.phase, playing) {
+        if (playerMustReturnHome(playing != null, state.phase)) {
+            playing = null
+        }
+    }
     playing?.let { video ->
         // Keyed by uri: a different video gets a fresh player (fresh
         // VideoView and non-saveable state too), never the previous
@@ -1800,6 +1812,14 @@ enum class PlayerBackAction { ExitFullscreen, GoHome }
  */
 fun playerBackAction(fullscreen: Boolean): PlayerBackAction =
     if (fullscreen) PlayerBackAction.ExitFullscreen else PlayerBackAction.GoHome
+
+/**
+ * Whether an open player must close back to home: only when the
+ * download thread is waiting for the quality choice, whose rows and
+ * cancel button live on the home screen. Pure for tests.
+ */
+internal fun playerMustReturnHome(playing: Boolean, phase: Phase): Boolean =
+    playing && phase == Phase.CHOOSING_QUALITY
 
 /**
  * Saveable-state key for one player field of one video. Binding the key
