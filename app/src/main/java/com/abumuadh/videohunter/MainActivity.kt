@@ -1576,12 +1576,18 @@ internal fun isNonPublicResolved(bytes: ByteArray): Boolean = when (bytes.size) 
  * One redirect probe: status code and Location header, body never read.
  * The probe must look like the request yt-dlp will make, or a hostile
  * server can tell them apart: answer the probe 200 with no redirect and
- * redirect yt-dlp into the LAN. So it is a real GET (Range-limited to one
- * byte) from the start, never HEAD, with a generic browser User-Agent
- * that does not name this app.
+ * redirect yt-dlp into the LAN. So it is a plain GET from the start,
+ * never HEAD and with no Range header (yt-dlp's first request carries
+ * none; responseCode reads only the headers and disconnect() cuts the
+ * connection, so no body is downloaded), with a generic browser
+ * User-Agent that does not name this app.
  */
-internal fun probeRedirect(url: String): Pair<Int, String?> {
-    val conn = URL(url).openConnection() as HttpURLConnection
+internal fun probeRedirect(
+    url: String,
+    openConnection: (URL) -> HttpURLConnection =
+        { it.openConnection() as HttpURLConnection },
+): Pair<Int, String?> {
+    val conn = openConnection(URL(url))
     try {
         conn.instanceFollowRedirects = false
         conn.requestMethod = "GET"
@@ -1592,7 +1598,6 @@ internal fun probeRedirect(url: String): Pair<Int, String?> {
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36",
         )
-        conn.setRequestProperty("Range", "bytes=0-0")
         return conn.responseCode to conn.getHeaderField("Location")
     } finally {
         conn.disconnect()

@@ -1,6 +1,8 @@
 package com.abumuadh.videohunter
 
+import java.net.HttpURLConnection
 import java.net.InetAddress
+import java.net.URL
 import java.net.ServerSocket
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
@@ -157,9 +159,10 @@ class UrlValidationTest {
     }
     /**
      * Regression (كونان المراجع): a hostile server told the probe apart
-     * from yt-dlp — HEAD, or a User-Agent naming the app, got 200 with no
-     * redirect while the real GET was redirected into the LAN. The probe
-     * is now a Range GET with a generic User-Agent, so this server's GET
+     * from yt-dlp — HEAD, a User-Agent naming the app, or a Range header
+     * (yt-dlp's first request carries none) got 200 with no redirect while
+     * the real GET was redirected into the LAN. The probe is now a plain
+     * GET with a generic User-Agent and no Range, so this server's GET
      * redirect to a local address must be seen and refused.
      */
     @Test fun probeCannotBeToldApartFromRealGet() {
@@ -177,7 +180,8 @@ class UrlValidationTest {
                 seen.set(request.toString())
                 val method = request.lineSequence().first().substringBefore(' ')
                 val namesApp = request.contains("VideoHunter")
-                val response = if (method == "HEAD" || namesApp) {
+                val hasRange = request.contains("Range:")
+                val response = if (method == "HEAD" || namesApp || hasRange) {
                     "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 } else {
                     "HTTP/1.1 302 Found\r\nLocation: http://192.168.1.1/admin\r\n" +
@@ -198,8 +202,49 @@ class UrlValidationTest {
         }
         val request = seen.get()
         assertTrue(request.startsWith("GET "))
-        assertTrue(request.contains("Range: bytes=0-0"))
+        assertFalse(request.contains("Range:"))
         assertFalse(request.contains("VideoHunter"))
+    }
+
+    /**
+     * Regression (كونان المراجع): the probe carried Range: bytes=0-0 while
+     * yt-dlp's first request carries no Range, so a hostile server could
+     * answer the probe 200 and redirect yt-dlp into the LAN. This fake
+     * connection is that server (200 when Range is present, 302 to a local
+     * address when absent) without needing a real socket; the chain must
+     * refuse it, and a plain public 200 must still pass.
+     */
+    @Test fun probeWithoutRangeSeesHostileRedirect() {
+        class HostileConnection(url: URL, private val redirect: Boolean) :
+            HttpURLConnection(url) {
+            override fun disconnect() {}
+            override fun usingProxy() = false
+            override fun connect() {}
+            override fun getResponseCode(): Int = when {
+                getRequestProperty("Range") != null -> 200
+                redirect -> 302
+                else -> 200
+            }
+            override fun getHeaderField(name: String?): String? =
+                if (name == "Location" && getResponseCode() == 302) {
+                    "http://192.168.1.1/admin"
+                } else {
+                    null
+                }
+        }
+        val noDns: (String) -> List<ByteArray> = { emptyList() }
+        var seen: HostileConnection? = null
+        val error = checkRedirectChain("https://example.com/v", resolve = noDns) { url ->
+            probeRedirect(url) { HostileConnection(it, redirect = true).also { c -> seen = c } }
+        }
+        assertNotNull(error)
+        assertEquals("GET", seen!!.requestMethod)
+        assertNull(seen!!.getRequestProperty("Range"))
+        assertFalse(seen!!.getRequestProperty("User-Agent").contains("VideoHunter"))
+        // An ordinary public link (200, no redirect) still passes.
+        assertNull(checkRedirectChain("https://example.com/v", resolve = noDns) { url ->
+            probeRedirect(url) { HostileConnection(it, redirect = false) }
+        })
     }
 
     /**
