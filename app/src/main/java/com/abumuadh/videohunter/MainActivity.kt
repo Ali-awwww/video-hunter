@@ -1236,24 +1236,47 @@ private fun pasteFromClipboard(context: Context): String? {
 fun extractUrlFromText(text: String): String? {
     // Scheme case varies in shared/pasted text (HTTPS://, Http://); validateUrl
     // already accepts any case, so extraction must not be case-sensitive.
-    var url = Regex("""https?://\S+""", RegexOption.IGNORE_CASE).find(text)?.value ?: return null
+    val match = Regex("""https?://\S+""", RegexOption.IGNORE_CASE).find(text) ?: return null
+    var url = match.value
     val sentencePunctuation = setOf(
         '.', ',', ';', ':', '!', '?', '…',
         '،', '؛', '؟', '۔',
         '"', '\'', '`', '«', '»', '‹', '›', '“', '”', '‘', '’',
-        // Markdown emphasis wrappers (**bold**, _italic_, ~~strike~~)
-        // shared around a link: the trailing run belongs to the
-        // formatting, not the URL — left in, it passes validateUrl and
-        // then fails yt-dlp on the mangled path. Only the trailing run
-        // is stripped; marks inside the URL are untouched.
-        '*', '_', '~',
     )
+    // Markdown emphasis wrappers (**bold**, _italic_, ~~strike~~) shared
+    // around a link: only as many trailing marks come off as a matching
+    // wrapper immediately before the scheme in the original text allows.
+    // A bare link may legitimately end in '_' or '~' (a YouTube id, an
+    // Instagram name), so those marks are never stripped on their own;
+    // and **...abc_** keeps its legitimate '_' — the wrapper accounts
+    // for the two '*' only.
+    val markdownAllowance = mutableMapOf<Char, Int>()
+    var prefixEnd = match.range.first
+    while (prefixEnd > 0) {
+        val mark = text[prefixEnd - 1]
+        if (mark !in setOf('*', '_', '~')) break
+        var runStart = prefixEnd
+        while (runStart > 0 && text[runStart - 1] == mark) runStart--
+        val run = prefixEnd - runStart
+        val allowance = when (mark) {
+            '*' -> if (run >= 2) run else 0
+            '_' -> run
+            else -> if (run >= 2) run else 0
+        }
+        if (allowance == 0) break
+        markdownAllowance[mark] = (markdownAllowance[mark] ?: 0) + allowance
+        prefixEnd = runStart
+    }
     val bracketPairs = mapOf(')' to '(', ']' to '[', '}' to '{', '>' to '<')
     while (url.isNotEmpty()) {
         val last = url.last()
         val opening = bracketPairs[last]
         val strip = when {
             last in sentencePunctuation -> true
+            (markdownAllowance[last] ?: 0) > 0 -> {
+                markdownAllowance[last] = markdownAllowance.getValue(last) - 1
+                true
+            }
             opening != null -> url.count { it == last } > url.count { it == opening }
             else -> false
         }

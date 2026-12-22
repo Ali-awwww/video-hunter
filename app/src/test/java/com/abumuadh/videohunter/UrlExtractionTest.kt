@@ -112,6 +112,39 @@ class UrlExtractionTest {
         assertNull(validateUrl(extractUrlFromText("**https://youtu.be/abc**")!!))
     }
 
+    @Test fun markdownMarksOnlyWithMatchingWrapper() {
+        // Regression (كونان المراجع، task_752e3bfa31526ad87372a14eaf95ea24):
+        // '*_~' were stripped from the end of every extracted link, so a
+        // bare link legitimately ending in '_' (a YouTube id, an
+        // Instagram name) was mangled, and even **...abc_** lost its
+        // legitimate '_' along with the wrapper. Marks now come off only
+        // as far as a matching wrapper right before the scheme allows.
+        assertEquals(
+            "https://youtu.be/abc123_",
+            extractUrlFromText("https://youtu.be/abc123_"),
+        )
+        assertEquals(
+            "https://youtu.be/abc_",
+            extractUrlFromText("**https://youtu.be/abc_**"),
+        )
+        assertEquals("https://youtu.be/abc", extractUrlFromText("**https://youtu.be/abc**"))
+        assertEquals("https://youtu.be/abc", extractUrlFromText("_https://youtu.be/abc_"))
+        // A bare trailing '~' and an Instagram name ending in '_' stay.
+        assertEquals(
+            "https://example.com/abc~",
+            extractUrlFromText("شاهد https://example.com/abc~ الآن"),
+        )
+        assertEquals(
+            "https://www.instagram.com/user_name_",
+            extractUrlFromText("https://www.instagram.com/user_name_"),
+        )
+        // The wrapper accounts for its own marks only: ~~...abc~~~ keeps
+        // the legitimate '~', and _...abc__ keeps one '_'.
+        assertEquals("https://youtu.be/abc~", extractUrlFromText("~~https://youtu.be/abc~~~"))
+        assertEquals("https://youtu.be/abc_", extractUrlFromText("_https://youtu.be/abc__"))
+        assertNull(validateUrl(extractUrlFromText("https://youtu.be/abc123_")!!))
+    }
+
     @Test fun noLinkReturnsNull() {
         assertNull(extractUrlFromText("لا يوجد رابط هنا"))
         assertNull(extractUrlFromText(""))
