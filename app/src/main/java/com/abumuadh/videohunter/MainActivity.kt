@@ -9,6 +9,9 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.content.pm.ActivityInfo
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.widget.VideoView
 import android.provider.MediaStore
@@ -16,6 +19,9 @@ import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -866,6 +872,116 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
     // Arabic playback-error message; non-null stops the controls below
     // from pretending the file can still play.
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    // Why playback is paused (background / audio-focus loss), so it
+    // resumes only when it was playing before the interruption and
+    // never after a manual pause. See PlayerPauseState.
+    var pauseState by remember { mutableStateOf(PlayerPauseState()) }
+    var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    val audioManager = remember {
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+
+    // The request object is built below (its listener needs the state
+    // above); these helpers read it through the holder at call time.
+    val focusRequestHolder = remember { arrayOfNulls<AudioFocusRequest>(1) }
+
+    fun requestPlayerAudioFocus(): Boolean {
+        val manager = audioManager ?: return true
+        val request = focusRequestHolder[0] ?: return true
+        return manager.requestAudioFocus(request) ==
+            AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
+    fun abandonPlayerAudioFocus() {
+        val manager = audioManager ?: return
+        focusRequestHolder[0]?.let { manager.abandonAudioFocusRequest(it) }
+    }
+
+    fun applyPauseTransition(transition: PlayerPauseTransition) {
+        pauseState = transition.state
+        transition.actions.forEach { action ->
+            when (action) {
+                PlayerPlaybackAction.PAUSE -> {
+                    videoView?.pause()
+                    isPlaying = false
+                }
+                PlayerPlaybackAction.RESUME -> {
+                    // Re-request focus first; if another app still owns
+                    // audio, stay paused instead of fighting it.
+                    if (requestPlayerAudioFocus()) {
+                        videoView?.start()
+                        isPlaying = true
+                        resumePlaying = true
+                        completed = false
+                    } else {
+                        isPlaying = false
+                        resumePlaying = false
+                    }
+                }
+                PlayerPlaybackAction.DUCK -> mediaPlayer?.setVolume(0.2f, 0.2f)
+                PlayerPlaybackAction.UNDUCK -> mediaPlayer?.setVolume(1f, 1f)
+            }
+        }
+    }
+
+    // Built once; the listener reads current state through the captured
+    // state holders, so it never acts on a stale composition.
+    val audioFocusRequest = remember {
+        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build(),
+            )
+            .setOnAudioFocusChangeListener(
+                { focusChange ->
+                    val focus = when (focusChange) {
+                        AudioManager.AUDIOFOCUS_GAIN -> PlayerAudioFocus.GAIN
+                        AudioManager.AUDIOFOCUS_LOSS -> PlayerAudioFocus.LOSS
+                        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ->
+                            PlayerAudioFocus.LOSS_TRANSIENT
+                        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK ->
+                            PlayerAudioFocus.LOSS_TRANSIENT_CAN_DUCK
+                        else -> null
+                    }
+                    if (focus != null) {
+                        val transition = playerAudioFocusChanged(
+                            pauseState, focus, videoView?.isPlaying == true,
+                        )
+                        // A permanent loss also cancels recreation resume.
+                        if (focus == PlayerAudioFocus.LOSS) resumePlaying = false
+                        applyPauseTransition(transition)
+                    }
+                },
+                android.os.Handler(android.os.Looper.getMainLooper()),
+            )
+            .build()
+    }
+    focusRequestHolder[0] = audioFocusRequest
+
+    // Leaving to the background (Home, recents, another app) must stop
+    // the sound: there is no background-playback notification or
+    // controls, so playing on would be unstoppable except by returning.
+    // Returning resumes only if it was playing before leaving.
+    DisposableEffect(Unit) {
+        val owner = context as? LifecycleOwner
+        // if/else, not when(event): a when over Lifecycle.Event puts it
+        // in MainActivityKt$WhenMappings, whose host-test classpath has
+        // no lifecycle jar, breaking every pure-function test that
+        // touches a when in this file.
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                applyPauseTransition(
+                    playerWentBackground(pauseState, videoView?.isPlaying == true),
+                )
+            } else if (event == Lifecycle.Event.ON_RESUME) {
+                applyPauseTransition(playerCameForeground(pauseState))
+            }
+        }
+        owner?.lifecycle?.addObserver(observer)
+        onDispose { owner?.lifecycle?.removeObserver(observer) }
+    }
 
     // Re-apply the restored fullscreen orientation after recreation; the
     // previous instance's onDispose reset it to UNSPECIFIED.
@@ -887,6 +1003,7 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
 
     DisposableEffect(Unit) {
         onDispose {
+            abandonPlayerAudioFocus()
             videoView?.stopPlayback()
             (context as? android.app.Activity)?.requestedOrientation =
                 ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -908,7 +1025,12 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
                 positionMs = it.currentPosition
                 if (it.duration > 0) durationMs = it.duration
                 isPlaying = it.isPlaying
-                resumePlaying = it.isPlaying
+                // While paused by background/focus loss the poll must
+                // not overwrite resumePlaying with false, or returning
+                // (or recreation) would lose the owed resume.
+                if (!pauseState.backgrounded && !pauseState.resumeOnFocusGain) {
+                    resumePlaying = it.isPlaying
+                }
             }
         }
         if (videoView != null) loop.start()
@@ -928,14 +1050,20 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
                 VideoView(ctx).apply {
                     setVideoURI(Uri.parse(video.uri))
                     setOnPreparedListener { mp ->
+                        mediaPlayer = mp
                         durationMs = mp.duration
                         // Resume where recreation interrupted us: same
                         // position, playing only if it was playing.
                         val resume = playerResume(positionMs, resumePlaying, mp.duration)
                         if (resume.seekToMs > 0) seekTo(resume.seekToMs)
                         positionMs = resume.seekToMs
-                        if (resume.shouldPlay) start()
-                        isPlaying = resume.shouldPlay
+                        // Play only with audio focus, so the video never
+                        // fights another app or a call for sound. If
+                        // focus is refused, stay paused for manual play.
+                        val play = resume.shouldPlay && requestPlayerAudioFocus()
+                        if (play) start()
+                        isPlaying = play
+                        if (resume.shouldPlay && !play) resumePlaying = false
                         prepared = true
                         errorMessage = null
                     }
@@ -948,6 +1076,8 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
                         isPlaying = false
                         positionMs = 0
                         resumePlaying = true
+                        pauseState = playerManualControl(pauseState)
+                        abandonPlayerAudioFocus()
                     }
                     // Without this, an unsupported codec (some webm/opus)
                     // or a deleted/corrupt file left prepared=false with
@@ -960,6 +1090,8 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
                         isPlaying = error.isPlaying
                         resumePlaying = error.resumePlaying
                         prepared = error.prepared
+                        pauseState = playerManualControl(pauseState)
+                        abandonPlayerAudioFocus()
                         stopPlayback()
                         true
                     }
@@ -1017,8 +1149,16 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
                 enabled = errorMessage == null,
                 onClick = {
                     videoView?.let {
-                        if (it.isPlaying) { it.pause(); isPlaying = false; resumePlaying = false }
-                        else { it.start(); isPlaying = true; resumePlaying = true; completed = false }
+                        // Manual control cancels any owed auto-resume:
+                        // pausing by hand then leaving must not restart
+                        // playback on return.
+                        pauseState = playerManualControl(pauseState)
+                        if (it.isPlaying) {
+                            it.pause(); isPlaying = false; resumePlaying = false
+                            abandonPlayerAudioFocus()
+                        } else if (requestPlayerAudioFocus()) {
+                            it.start(); isPlaying = true; resumePlaying = true; completed = false
+                        }
                     }
                 },
                 shape = RoundedCornerShape(14.dp),
@@ -1684,6 +1824,99 @@ fun playerResume(savedPositionMs: Int, wasPlaying: Boolean, durationMs: Int): Pl
     val seek = if (savedPositionMs <= 0) 0 else savedPositionMs
     return PlayerResume(seekToMs = seek, shouldPlay = wasPlaying)
 }
+
+/** Audio-focus changes the player reacts to, mapped from AudioManager. */
+enum class PlayerAudioFocus { GAIN, LOSS, LOSS_TRANSIENT, LOSS_TRANSIENT_CAN_DUCK }
+
+/** What the player must do after a lifecycle/audio-focus transition. */
+enum class PlayerPlaybackAction { PAUSE, RESUME, DUCK, UNDUCK }
+
+/**
+ * Why playback is paused, so it resumes only when it should: going to
+ * the background (Home) pauses and returning resumes only if it was
+ * playing before; a manual pause before leaving must never auto-resume.
+ * A transient audio-focus loss (call, another app's short sound)
+ * pauses and resumes on gain; a permanent loss pauses for good; a
+ * duckable loss only lowers the volume. Pure for tests.
+ */
+data class PlayerPauseState(
+    val backgrounded: Boolean = false,
+    val resumeOnForeground: Boolean = false,
+    val resumeOnFocusGain: Boolean = false,
+    val ducked: Boolean = false,
+)
+
+data class PlayerPauseTransition(
+    val state: PlayerPauseState,
+    val actions: Set<PlayerPlaybackAction>,
+)
+
+/** ON_PAUSE: pause if playing, remember to resume on return. Pure. */
+fun playerWentBackground(state: PlayerPauseState, isPlaying: Boolean): PlayerPauseTransition =
+    PlayerPauseTransition(
+        state = state.copy(
+            backgrounded = true,
+            resumeOnForeground = state.resumeOnForeground || isPlaying,
+        ),
+        actions = if (isPlaying) setOf(PlayerPlaybackAction.PAUSE) else emptySet(),
+    )
+
+/**
+ * ON_RESUME: resume only if playback was interrupted by the background
+ * (or by a focus loss that regained focus while backgrounded). A video
+ * the user paused manually before leaving stays paused. Pure.
+ */
+fun playerCameForeground(state: PlayerPauseState): PlayerPauseTransition {
+    val resume = state.resumeOnForeground || state.resumeOnFocusGain
+    return PlayerPauseTransition(
+        state = state.copy(
+            backgrounded = false,
+            resumeOnForeground = false,
+            resumeOnFocusGain = false,
+        ),
+        actions = if (resume) setOf(PlayerPlaybackAction.RESUME) else emptySet(),
+    )
+}
+
+/** Audio-focus change: pause/duck/resume as the loss kind demands. Pure. */
+fun playerAudioFocusChanged(
+    state: PlayerPauseState,
+    focus: PlayerAudioFocus,
+    isPlaying: Boolean,
+): PlayerPauseTransition = when (focus) {
+    PlayerAudioFocus.LOSS -> PlayerPauseTransition(
+        // Another app owns audio now: pause and never auto-resume.
+        state = state.copy(resumeOnForeground = false, resumeOnFocusGain = false),
+        actions = if (isPlaying) setOf(PlayerPlaybackAction.PAUSE) else emptySet(),
+    )
+    PlayerAudioFocus.LOSS_TRANSIENT -> PlayerPauseTransition(
+        state = state.copy(resumeOnFocusGain = state.resumeOnFocusGain || isPlaying),
+        actions = if (isPlaying) setOf(PlayerPlaybackAction.PAUSE) else emptySet(),
+    )
+    PlayerAudioFocus.LOSS_TRANSIENT_CAN_DUCK -> PlayerPauseTransition(
+        state = state.copy(ducked = true),
+        actions = if (isPlaying) setOf(PlayerPlaybackAction.DUCK) else emptySet(),
+    )
+    PlayerAudioFocus.GAIN -> {
+        val actions = mutableSetOf<PlayerPlaybackAction>()
+        if (state.ducked) actions += PlayerPlaybackAction.UNDUCK
+        // Never start sound while backgrounded; the foreground
+        // transition resumes instead if a resume is still owed.
+        val resume = state.resumeOnFocusGain && !state.backgrounded
+        if (resume) actions += PlayerPlaybackAction.RESUME
+        PlayerPauseTransition(
+            state = state.copy(
+                ducked = false,
+                resumeOnFocusGain = if (resume) false else state.resumeOnFocusGain,
+            ),
+            actions = actions,
+        )
+    }
+}
+
+/** Manual pause/play cancels any owed auto-resume. Pure. */
+fun playerManualControl(state: PlayerPauseState): PlayerPauseState =
+    state.copy(resumeOnForeground = false, resumeOnFocusGain = false)
 
 /** Player state after a playback error. Pure for tests. */
 data class PlayerErrorState(

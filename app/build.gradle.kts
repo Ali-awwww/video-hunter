@@ -14,8 +14,8 @@ android {
         applicationId = "com.abumuadh.videohunter"
         minSdk = 29
         targetSdk = 35
-        versionCode = 63
-        versionName = "0.3.54"
+        versionCode = 64
+        versionName = "0.3.55"
         ndk { abiFilters += listOf("arm64-v8a") }
     }
     buildFeatures { compose = true }
