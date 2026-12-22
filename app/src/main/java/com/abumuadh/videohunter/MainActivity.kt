@@ -365,6 +365,16 @@ class DownloadViewModel(
     /** User drops the waiting shared link; the running operation is untouched. */
     fun dismissPendingSharedUrl() { pendingSharedUrl = null }
 
+    /**
+     * A library row was deleted. When it is the very file the DONE card
+     * points at, the card must stop offering «شغّل الآن» and «حُفظ في…»
+     * for a file that no longer exists; deleting any other row, or a
+     * failed delete, leaves the card exactly as it was.
+     */
+    fun onLibraryDeleted(uri: String, deleted: Boolean) {
+        state = stateAfterLibraryDelete(state, uri, deleted)
+    }
+
     fun cancel() = controller?.cancel() ?: Unit
 
     fun chooseQuality(option: QualityOption) = controller?.chooseQuality(option) ?: Unit
@@ -686,6 +696,10 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
                                     // the later assignment resurrect the
                                     // row the earlier one removed.
                                     downloads = applyDeleteOutcome(downloads, video, deleted)
+                                    // The DONE card may point at this very
+                                    // file: clear its play button and
+                                    // «حُفظ في…» line with the row.
+                                    viewModel.onLibraryDeleted(video.uri, deleted)
                                     if (!deleted) {
                                         deleteError = "تعذّر حذف «${video.name}». حدّث القائمة وحاول مجددًا."
                                     }
@@ -2236,6 +2250,26 @@ fun applyDeleteOutcome(
     deleted: Boolean,
 ): List<DownloadedVideo> =
     if (deleted) downloads.filter { it.uri != video.uri } else downloads
+
+/**
+ * Download state after a library delete completes. Only a successful
+ * delete of the exact uri the DONE card saved clears [DownloadUiState.savedUri]
+ * (which hides «شغّل الآن», shown only while DONE with a savedUri) and
+ * [DownloadUiState.savedTo] (the «حُفظ في…» line): the download did
+ * succeed, so the DONE message stays, but nothing may point at the
+ * deleted file. Deleting another video, a failed delete, or any state
+ * other than DONE is returned untouched. Pure for tests.
+ */
+fun stateAfterLibraryDelete(
+    state: DownloadUiState,
+    deletedUri: String,
+    deleted: Boolean,
+): DownloadUiState =
+    if (deleted && state.phase == Phase.DONE && state.savedUri == deletedUri) {
+        state.copy(savedUri = null, savedTo = null)
+    } else {
+        state
+    }
 
 /**
  * Removes the fallback twin of a deleted MediaStore row from each root:
