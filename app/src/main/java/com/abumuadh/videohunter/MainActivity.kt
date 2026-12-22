@@ -1669,11 +1669,21 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
     // a single merged file, so progress must assume one file and only
     // switch to two-file accounting if a second file actually appears.
     val bestIsTwoFiles = hasSeparateAudio && formats.any { it.hasVideo }
+    // Silent source: video formats exist but no format carries audio at
+    // all, so bv*+ba/b and bv*[caps]+ba/b[caps] can never succeed (no
+    // separate or merged audio to pick) and every row failed with
+    // «الجودة غير متاحة» although bv* alone downloads the silent video.
+    // Select video only and say «بلا صوت» in the detail. Unknown formats
+    // (empty) are not silent: the source may still turn out to have audio.
+    val silentSource = formats.isNotEmpty() &&
+        formats.any { it.hasVideo } && formats.none { it.hasAudio }
     val options = mutableListOf(
         QualityOption(
-            "أفضل جودة تلقائيًا", "أعلى جودة متاحة، ملف أكبر", "bv*+ba/b",
+            "أفضل جودة تلقائيًا",
+            if (silentSource) "أعلى جودة متاحة، بلا صوت" else "أعلى جودة متاحة، ملف أكبر",
+            if (silentSource) "bv*" else "bv*+ba/b",
             expectedFiles = if (bestIsTwoFiles) 2 else 1,
-            secondFilePossible = !bestIsTwoFiles,
+            secondFilePossible = !silentSource && !bestIsTwoFiles,
         ),
     )
     // One representative format per distinct width×height (grouping by
@@ -1716,7 +1726,9 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
             // 1080p row reading a few megabytes. Unknown video size, or
             // a needed separate audio track of unknown size, hides the
             // size from the detail instead of understating it.
-            val size = if (best.sizeBytes > 0 && (best.hasAudio || bestAudioSize > 0)) {
+            val size = if (best.sizeBytes > 0 &&
+                (best.hasAudio || bestAudioSize > 0 || silentSource)
+            ) {
                 best.sizeBytes + if (best.hasAudio) 0 else bestAudioSize
             } else 0
             // The p-label is the short side by convention: a portrait
@@ -1733,6 +1745,7 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
                 // Round, never truncate: yt-dlp's common 59.94/119.88
                 // must read 60/120 إطار/ثانية, not 59/119.
                 if (best.fps >= 50) "${best.fps.roundToInt()} إطار/ثانية" else null,
+                if (silentSource) "بلا صوت" else null,
                 formatSize(size)?.let { "نحو $it" },
             ).joinToString(" • ").ifBlank { "جودة ${shortSide}p" }
             // When another row shares this p-label, name the orientation
@@ -1756,12 +1769,12 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
                 // an unbounded trailing /b would silently download the
                 // best merged file (e.g. 1080p for a 720p pick) when no
                 // separate audio and no merged file exist at that size.
-                selector = "bv*$caps+ba/b$caps",
+                selector = if (silentSource) "bv*$caps" else "bv*$caps+ba/b$caps",
                 // The representative video format exists by construction,
                 // so a separate audio format makes this two files for
                 // certain; without one it falls back to a merged file.
                 expectedFiles = if (hasSeparateAudio) 2 else 1,
-                secondFilePossible = !hasSeparateAudio,
+                secondFilePossible = !silentSource && !hasSeparateAudio,
             )
         }
     if (formats.isEmpty() || hasSeparateAudio) {

@@ -133,13 +133,15 @@ class QualityOptionsTest {
             listOf("أفضل جودة تلقائيًا", "1440p", "1080p أفقي", "1080p عمودي", "720p"),
             options.map { it.label },
         )
-        // The distinguished rows still cap their own dimensions.
+        // The distinguished rows still cap their own dimensions. This
+        // fixture is a silent source (no audio format at all), so the
+        // selectors are video-only bv*[caps] since 0.3.59.
         assertEquals(
-            "bv*[width<=1920][height<=1080]+ba/b[width<=1920][height<=1080]",
+            "bv*[width<=1920][height<=1080]",
             options[2].selector,
         )
         assertEquals(
-            "bv*[width<=1080][height<=1920]+ba/b[width<=1080][height<=1920]",
+            "bv*[width<=1080][height<=1920]",
             options[3].selector,
         )
         assertTrue(options[2].detail.contains("1920×1080"))
