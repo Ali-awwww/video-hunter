@@ -1102,7 +1102,7 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
                         isPlaying = false
                         positionMs = 0
                         resumePlaying = true
-                        pauseState = playerManualControl(pauseState)
+                        applyPauseTransition(playerManualControl(pauseState))
                         abandonPlayerAudioFocus()
                     }
                     // Without this, an unsupported codec (some webm/opus)
@@ -1116,7 +1116,7 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
                         isPlaying = error.isPlaying
                         resumePlaying = error.resumePlaying
                         prepared = error.prepared
-                        pauseState = playerManualControl(pauseState)
+                        applyPauseTransition(playerManualControl(pauseState))
                         abandonPlayerAudioFocus()
                         stopPlayback()
                         true
@@ -1178,11 +1178,16 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
                         // Manual control cancels any owed auto-resume:
                         // pausing by hand then leaving must not restart
                         // playback on return.
-                        pauseState = playerManualControl(pauseState)
+                        applyPauseTransition(playerManualControl(pauseState))
                         if (it.isPlaying) {
                             it.pause(); isPlaying = false; resumePlaying = false
                             abandonPlayerAudioFocus()
                         } else if (requestPlayerAudioFocus()) {
+                            // A fresh manual play always starts at full
+                            // volume: a duck from an earlier focus
+                            // request (since abandoned, so no GAIN is
+                            // coming) must not carry into this play.
+                            mediaPlayer?.setVolume(1f, 1f)
                             it.start(); isPlaying = true; resumePlaying = true; completed = false
                         }
                     }
@@ -1972,9 +1977,27 @@ fun playerAudioFocusChanged(
     }
 }
 
-/** Manual pause/play cancels any owed auto-resume. Pure. */
-fun playerManualControl(state: PlayerPauseState): PlayerPauseState =
-    state.copy(resumeOnForeground = false, resumeOnFocusGain = false)
+/**
+ * Manual pause/play (and completion/error, which reuse this) cancels
+ * any owed auto-resume. It also restores full volume: those paths
+ * abandon audio focus right after, so no GAIN event will ever arrive
+ * for this focus request to unduck a ducked player — without this the
+ * next manual play would stay at 20% for the whole player session.
+ * Pure.
+ */
+fun playerManualControl(state: PlayerPauseState): PlayerPauseTransition =
+    PlayerPauseTransition(
+        state = state.copy(
+            resumeOnForeground = false,
+            resumeOnFocusGain = false,
+            ducked = false,
+        ),
+        actions = if (state.ducked) {
+            setOf(PlayerPlaybackAction.UNDUCK)
+        } else {
+            emptySet()
+        },
+    )
 
 /** Player state after a playback error. Pure for tests. */
 data class PlayerErrorState(

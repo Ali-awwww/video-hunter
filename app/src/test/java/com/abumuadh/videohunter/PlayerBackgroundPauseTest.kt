@@ -32,7 +32,7 @@ class PlayerBackgroundPauseTest {
         // User paused by hand, then pressed Home: nothing to pause,
         // and returning must not restart playback.
         val background = playerWentBackground(
-            playerManualControl(PlayerPauseState()), isPlaying = false,
+            playerManualControl(PlayerPauseState()).state, isPlaying = false,
         )
         assertTrue(background.actions.isEmpty())
         assertFalse(background.state.resumeOnForeground)
@@ -86,6 +86,69 @@ class PlayerBackgroundPauseTest {
         )
         assertEquals(setOf(PlayerPlaybackAction.UNDUCK), gain.actions)
         assertFalse(gain.state.ducked)
+    }
+
+    /** Volume the screen would hold after applying [actions]. */
+    private fun volumeAfter(
+        actions: Set<PlayerPlaybackAction>,
+        current: Float,
+    ): Float = actions.fold(current) { volume, action ->
+        when (action) {
+            PlayerPlaybackAction.DUCK -> 0.2f
+            PlayerPlaybackAction.UNDUCK -> 1f
+            else -> volume
+        }
+    }
+
+    @Test
+    fun duckThenManualStopThenPlayRestoresFullVolume() {
+        // Ducked by another app's short sound, then the user pauses
+        // by hand: that path abandons audio focus, so no GAIN event
+        // will ever unduck this player. The manual stop itself must
+        // restore full volume, or the next play stays at 20%.
+        val duck = playerAudioFocusChanged(
+            PlayerPauseState(), PlayerAudioFocus.LOSS_TRANSIENT_CAN_DUCK,
+            isPlaying = true,
+        )
+        var volume = volumeAfter(duck.actions, 1f)
+        assertEquals(0.2f, volume, 0f)
+        assertTrue(duck.state.ducked)
+
+        val stop = playerManualControl(duck.state)
+        volume = volumeAfter(stop.actions, volume)
+        assertEquals(setOf(PlayerPlaybackAction.UNDUCK), stop.actions)
+        assertFalse(stop.state.ducked)
+        assertEquals(1f, volume, 0f)
+
+        // The next manual play starts (and stays) at full volume.
+        val play = playerManualControl(stop.state)
+        volume = volumeAfter(play.actions, volume)
+        assertFalse(play.state.ducked)
+        assertEquals(1f, volume, 0f)
+    }
+
+    @Test
+    fun duckThenCompletionThenPlayRestoresFullVolume() {
+        // The video ends while ducked: the completion listener runs
+        // the same manual-control transition and abandons focus, so
+        // replaying must not inherit the 20% duck volume either.
+        val duck = playerAudioFocusChanged(
+            PlayerPauseState(), PlayerAudioFocus.LOSS_TRANSIENT_CAN_DUCK,
+            isPlaying = true,
+        )
+        var volume = volumeAfter(duck.actions, 1f)
+        assertEquals(0.2f, volume, 0f)
+
+        val completed = playerManualControl(duck.state)
+        volume = volumeAfter(completed.actions, volume)
+        assertEquals(setOf(PlayerPlaybackAction.UNDUCK), completed.actions)
+        assertFalse(completed.state.ducked)
+        assertEquals(1f, volume, 0f)
+
+        val replay = playerManualControl(completed.state)
+        volume = volumeAfter(replay.actions, volume)
+        assertFalse(replay.state.ducked)
+        assertEquals(1f, volume, 0f)
     }
 
     @Test
