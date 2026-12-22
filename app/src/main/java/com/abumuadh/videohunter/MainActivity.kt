@@ -418,7 +418,10 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
         // must not be dropped: the gate marks it pending and the running
         // refresh re-queries once after finishing, so a just-saved video
         // appears and a just-deleted row is not resurrected by the stale
-        // in-flight query.
+        // in-flight query. A result a newer pending request has already
+        // superseded is never assigned at all: assigning it first and
+        // re-querying after would briefly resurrect the deleted row
+        // with its play/delete buttons enabled again.
         if (!libraryGate.request()) return
         libraryLoading = true
         scope.launch {
@@ -427,13 +430,17 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
                 while (rerun) {
                     try {
                         val result = loadLibrary { queryDownloads(context) }
-                        downloads = result.items
-                        libraryFailed = result.failed
+                        freshLibraryResult(result, libraryGate)?.let { fresh ->
+                            downloads = fresh.items
+                            libraryFailed = fresh.failed
+                        }
                     } catch (e: Exception) {
                         if (e is kotlinx.coroutines.CancellationException) throw e
                         // A failed query is an error state with retry,
-                        // never a silently empty library.
-                        libraryFailed = true
+                        // never a silently empty library. A superseded
+                        // failure is not shown either: the pending
+                        // re-query decides the state.
+                        if (!libraryGate.hasPendingRefresh()) libraryFailed = true
                     }
                     rerun = libraryGate.finish()
                 }
@@ -2143,11 +2150,33 @@ class LibraryRefreshGate {
         return false
     }
 
+    /**
+     * True while a newer refresh request is waiting behind the running
+     * query. Checked on the main thread between the query returning and
+     * [finish] with no suspension point in between, so no request can
+     * slip in after the check and before the re-query is decided.
+     */
+    fun hasPendingRefresh(): Boolean = pending
+
     fun reset() {
         loading = false
         pending = false
     }
 }
+
+/**
+ * The query result to display, or null when a newer refresh request
+ * arrived while this query ran and superseded it. A superseded result
+ * must never be assigned, not even until the pending re-query lands:
+ * a query that started before a delete and completes after it still
+ * contains the deleted row, and assigning it would resurrect that row
+ * (play/delete enabled, the in-flight delete mark already cleared)
+ * until the re-query finishes. Pure for tests.
+ */
+fun freshLibraryResult(
+    result: LibraryQueryResult,
+    gate: LibraryRefreshGate,
+): LibraryQueryResult? = if (gate.hasPendingRefresh()) null else result
 
 /** What the library list area shows. Pure for tests. */
 enum class LibraryListState { LOADING, ERROR, EMPTY, CONTENT }

@@ -6,6 +6,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -107,6 +108,62 @@ class LibraryRefreshTest {
         downloads = listOf("keep.mp4") // re-query after the delete
         assertFalse(gate.finish())
         assertEquals(listOf("keep.mp4"), downloads)
+    }
+
+    @Test
+    fun staleQueryCompletingAfterDeleteNeverShowsDeletedRow() {
+        // Regression (كونان المراجع، task_729e8f4fd4b15c426f5c715819fbc731):
+        // the refresh loop assigned downloads = result.items as soon as a
+        // query returned and only then checked for a pending request. A
+        // query that started before a delete and completed after it
+        // resurrected the deleted row — play/delete enabled again, the
+        // in-flight delete mark already cleared — until the pending
+        // re-query finished. A superseded result must never be assigned.
+        val keep = DownloadedVideo("keep.mp4", 10, 1, "content://keep")
+        val deleted = DownloadedVideo("deleted.mp4", 20, 2, "content://deleted")
+        val gate = LibraryRefreshGate()
+        var downloads = listOf(keep, deleted)
+        // Query starts while the row still exists.
+        assertTrue(gate.request())
+        // Delete completes mid-query: row removed from the current list,
+        // in-flight mark cleared, post-delete refresh pends behind the
+        // running query.
+        downloads = applyDeleteOutcome(downloads, deleted, deleted = true)
+        assertEquals(listOf(keep), downloads)
+        assertFalse("post-delete refresh pends, no parallel query", gate.request())
+        assertTrue(gate.hasPendingRefresh())
+        // The stale query now completes, still containing the deleted
+        // row. It is superseded, so nothing from it is assigned and the
+        // row never reappears, not even until the re-query lands.
+        val stale = LibraryQueryResult(listOf(keep, deleted), failed = false)
+        assertNull("superseded result is discarded, never assigned", freshLibraryResult(stale, gate))
+        assertEquals("deleted row stays gone", listOf(keep), downloads)
+        // The pending re-query runs and its fresh result is applied.
+        assertTrue("pending refresh re-queries once", gate.finish())
+        assertFalse(gate.hasPendingRefresh())
+        val fresh = LibraryQueryResult(listOf(keep), failed = false)
+        downloads = freshLibraryResult(fresh, gate)?.items ?: downloads
+        assertEquals(listOf(keep), downloads)
+        assertFalse("rerun happens once, not forever", gate.finish())
+        // The UI must route every query result through this guard before
+        // assigning, and must not show a superseded failure either.
+        val source = listOf(
+            "src/main/java/com/abumuadh/videohunter/MainActivity.kt",
+            "app/src/main/java/com/abumuadh/videohunter/MainActivity.kt",
+        ).map(::File).firstOrNull { it.exists() }?.readText()
+            ?: error("MainActivity.kt not found")
+        assertTrue(
+            "query result assigned only through freshLibraryResult guard",
+            source.contains("freshLibraryResult(result, libraryGate)?.let"),
+        )
+        assertTrue(
+            "no unguarded assignment of a query result remains",
+            !source.contains("downloads = result.items"),
+        )
+        assertTrue(
+            "superseded query failure is not shown before the re-query",
+            source.contains("if (!libraryGate.hasPendingRefresh()) libraryFailed = true"),
+        )
     }
 
     @Test
