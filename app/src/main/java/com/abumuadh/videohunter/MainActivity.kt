@@ -388,6 +388,11 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
     // Row awaiting delete confirmation, and the last delete failure to show.
     var pendingDelete by remember { mutableStateOf<DownloadedVideo?>(null) }
     var deleteError by remember { mutableStateOf<String?>(null) }
+    // Uris whose delete is in flight: their rows show «جارٍ الحذف…» with
+    // play/delete disabled, and a second confirm for the same row is
+    // refused instead of deleting an already-gone file and showing a
+    // false «تعذّر حذف» after the first delete succeeded.
+    var deletingUris by remember { mutableStateOf<Set<String>>(emptySet()) }
     val scope = rememberCoroutineScope()
     // The MediaStore query and fallback listFiles run on IO so entering
     // the screen or tapping refresh never freezes the UI, however many
@@ -601,8 +606,10 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
                         )
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            val deleting = video.uri in deletingUris
                             Button(
                                 onClick = { playing = video },
+                                enabled = !deleting,
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = Emerald, contentColor = Color(0xFF04241B)),
                                 modifier = Modifier.semantics { contentDescription = "تشغيل ${video.name}" },
@@ -611,9 +618,15 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
                             // file from here, so every row must offer it.
                             OutlinedButton(
                                 onClick = { pendingDelete = video },
+                                enabled = !deleting,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.semantics { contentDescription = "حذف ${video.name}" },
-                            ) { Text("حذف", color = Color(0xFFFF8A80), fontWeight = FontWeight.Bold) }
+                            ) {
+                                Text(
+                                    if (deleting) "جارٍ الحذف…" else "حذف",
+                                    color = Color(0xFFFF8A80), fontWeight = FontWeight.Bold,
+                                )
+                            }
                         }
                     }
                 }
@@ -637,18 +650,32 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
                 TextButton(
                     onClick = {
                         pendingDelete = null
-                        deleteError = null
-                        scope.launch {
-                            val updated = loadLibrary {
-                                applyLibraryDelete(downloads, video, confirmed = true) {
-                                    deleteDownloadFile(context, it)
+                        // A second confirm for a row already being deleted
+                        // must not run: the file is (being) gone, so it
+                        // would only report a false failure. The row's
+                        // buttons are disabled too; this guards the dialog.
+                        val started = beginLibraryDelete(deletingUris, video.uri)
+                        if (started != null) {
+                            deletingUris = started
+                            deleteError = null
+                            scope.launch {
+                                try {
+                                    val deleted = loadLibrary { deleteDownloadFile(context, video) }
+                                    // Apply the outcome to the list as it is
+                                    // now, not the list captured at confirm
+                                    // time: two concurrent deletes each
+                                    // filtering a stale snapshot would let
+                                    // the later assignment resurrect the
+                                    // row the earlier one removed.
+                                    downloads = applyDeleteOutcome(downloads, video, deleted)
+                                    if (!deleted) {
+                                        deleteError = "تعذّر حذف «${video.name}». حدّث القائمة وحاول مجددًا."
+                                    }
+                                } finally {
+                                    deletingUris = finishLibraryDelete(deletingUris, video.uri)
                                 }
+                                refreshLibrary()
                             }
-                            if (updated == downloads) {
-                                deleteError = "تعذّر حذف «${video.name}». حدّث القائمة وحاول مجددًا."
-                            }
-                            downloads = updated
-                            refreshLibrary()
                         }
                     },
                     modifier = Modifier.semantics { contentDescription = "تأكيد حذف ${video.name}" },
@@ -1916,6 +1943,33 @@ fun applyLibraryDelete(
     deleter(video) -> downloads.filter { it.uri != video.uri }
     else -> downloads
 }
+
+/**
+ * In-flight delete state, one entry per uri being deleted. Beginning a
+ * delete for a uri already in flight returns null: the caller must not
+ * delete again (the file is already going away, so a second attempt
+ * would fail on a missing file and show a false error after the first
+ * delete succeeded) and must not touch the row. Pure for tests.
+ */
+fun beginLibraryDelete(deleting: Set<String>, uri: String): Set<String>? =
+    if (uri in deleting) null else deleting + uri
+
+/** Clears the in-flight mark when a delete finishes, win or lose. Pure. */
+fun finishLibraryDelete(deleting: Set<String>, uri: String): Set<String> = deleting - uri
+
+/**
+ * Library list after one delete completes, applied to the list as it is
+ * at completion time. Concurrent deletes of different rows each filter
+ * the current list, so neither assignment can resurrect the row the
+ * other removed (filtering the snapshot captured at confirm time did).
+ * A failed delete keeps every row. Pure for tests.
+ */
+fun applyDeleteOutcome(
+    downloads: List<DownloadedVideo>,
+    video: DownloadedVideo,
+    deleted: Boolean,
+): List<DownloadedVideo> =
+    if (deleted) downloads.filter { it.uri != video.uri } else downloads
 
 /**
  * Removes the fallback twin of a deleted MediaStore row from each root:
