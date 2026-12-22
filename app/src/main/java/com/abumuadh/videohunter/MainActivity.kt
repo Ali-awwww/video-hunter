@@ -1590,6 +1590,13 @@ data class FormatInfo(
     val sizeBytes: Long = 0,
     val hasVideo: Boolean = false,
     val hasAudio: Boolean = false,
+    // A codec field absent (or blank/null) in the JSON is UNKNOWN, not
+    // the explicit "none": hasVideo/hasAudio stay false, but the
+    // known-flags stay false too, so quality rows never claim
+    // audio-only or «بلا صوت» from missing data. Defaults are known,
+    // matching hand-built fixtures where false means really absent.
+    val videoKnown: Boolean = true,
+    val audioKnown: Boolean = true,
     val ext: String? = null,
 )
 
@@ -1617,6 +1624,8 @@ fun parseInfoJson(json: String): VideoMeta? = runCatching {
                 ?: f.path("filesize_approx").asLong(0),
             hasVideo = !vcodec.isNullOrBlank() && vcodec != "none",
             hasAudio = !acodec.isNullOrBlank() && acodec != "none",
+            videoKnown = !vcodec.isNullOrBlank(),
+            audioKnown = !acodec.isNullOrBlank(),
             ext = f.path("ext").textValue(),
         )
     }
@@ -1682,16 +1691,26 @@ fun formatSize(bytes: Long): String? = when {
  */
 fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
     val formats = meta?.formats.orEmpty()
-    val bestAudioSize = formats.filter { !it.hasVideo && it.hasAudio }
+    // Separate audio means KNOWN audio with KNOWN absence of video
+    // (vcodec "none"): a format whose vcodec is merely missing may be
+    // merged, so it must not count as the separate track `+ba` picks,
+    // nor inflate sizes/expected-file counts.
+    val bestAudioSize = formats.filter { it.videoKnown && !it.hasVideo && it.hasAudio }
         .maxOfOrNull { it.sizeBytes } ?: 0
-    val hasSeparateAudio = formats.any { !it.hasVideo && it.hasAudio }
+    val hasSeparateAudio = formats.any { it.videoKnown && !it.hasVideo && it.hasAudio }
     // Audio-only source: every format is audio, so the automatic-best
     // row (bv*+ba/b) and the audio-only row (ba) would both download
     // the same best audio — two identical choices, and the best row
     // even claimed a second file was possible. Offer the single honest
     // audio row instead. Unknown formats (empty) keep best+audio,
     // since the source may still turn out to have video.
-    if (formats.isNotEmpty() && formats.none { it.hasVideo }) {
+    // Only with known audio AND known absence of video in every
+    // format: a format missing both codec fields is unknown, and
+    // collapsing it to a sole «صوت فقط» (ba) hid the best-quality row
+    // and failed when no audio format existed at all.
+    if (formats.isNotEmpty() && formats.any { it.hasAudio } &&
+        formats.all { it.videoKnown && !it.hasVideo }
+    ) {
         return listOf(
             QualityOption(
                 label = "صوت فقط",
@@ -1705,15 +1724,21 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
     // exists for `+ba` to pick; otherwise the selector may fall back to
     // a single merged file, so progress must assume one file and only
     // switch to two-file accounting if a second file actually appears.
-    val bestIsTwoFiles = hasSeparateAudio && formats.any { it.hasVideo }
+    val bestIsTwoFiles = hasSeparateAudio &&
+        formats.any { it.hasVideo || !it.videoKnown }
     // Silent source: video formats exist but no format carries audio at
     // all, so bv*+ba/b and bv*[caps]+ba/b[caps] can never succeed (no
     // separate or merged audio to pick) and every row failed with
     // «الجودة غير متاحة» although bv* alone downloads the silent video.
     // Select video only and say «بلا صوت» in the detail. Unknown formats
     // (empty) are not silent: the source may still turn out to have audio.
+    // «بلا صوت» only when acodec is explicitly "none" in EVERY
+    // format: a merged format merely missing acodec may well carry
+    // audio, and labelling it silent (with bv*-only selectors) was
+    // wrong. Unknown audio keeps the previous bv*+ba/b behaviour.
     val silentSource = formats.isNotEmpty() &&
-        formats.any { it.hasVideo } && formats.none { it.hasAudio }
+        formats.any { it.hasVideo } &&
+        formats.all { it.audioKnown && !it.hasAudio }
     val options = mutableListOf(
         QualityOption(
             "أفضل جودة تلقائيًا",
@@ -1738,7 +1763,12 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
         f.width > f.height -> "أفقي"
         else -> "مربع"
     }
-    val representatives = formats.filter { it.hasVideo && it.height > 0 }
+    // A format with unknown vcodec but a real height is offered as a
+    // height row too: height implies video, and hiding the row left
+    // only the automatic-best choice for such sources.
+    val representatives = formats.filter {
+        (it.hasVideo || !it.videoKnown) && it.height > 0
+    }
         .groupBy { it.width to it.height }
         .values
         .mapNotNull { group -> group.maxWithOrNull(compareBy({ it.fps }, { it.sizeBytes })) }
@@ -1763,10 +1793,17 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
             // 1080p row reading a few megabytes. Unknown video size, or
             // a needed separate audio track of unknown size, hides the
             // size from the detail instead of understating it.
+            // Unknown acodec: with no separate audio the format's own
+            // size is the whole (merged or silent) file; with separate
+            // audio it might be merged (size alone) or video-only
+            // (size+audio), so hide rather than guess either way.
             val size = if (best.sizeBytes > 0 &&
-                (best.hasAudio || bestAudioSize > 0 || silentSource)
+                (best.hasAudio || silentSource ||
+                    (best.audioKnown && bestAudioSize > 0) ||
+                    (!best.audioKnown && !hasSeparateAudio))
             ) {
-                best.sizeBytes + if (best.hasAudio) 0 else bestAudioSize
+                best.sizeBytes +
+                    if (best.hasAudio || !best.audioKnown) 0 else bestAudioSize
             } else 0
             // The p-label is the short side by convention: a portrait
             // 1080×1920 reel is 1080p, not 1920p. Full dimensions stay in
