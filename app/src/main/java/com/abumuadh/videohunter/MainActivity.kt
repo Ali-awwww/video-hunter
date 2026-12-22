@@ -2471,6 +2471,21 @@ internal class DownloadProgressAggregator(
             val unseen = maxFiles - (fileIndex + 1)
             if (unseen > 0) total += knownTotal * 0.10 * unseen
             var downloaded = fileDownloaded.values.sum()
+            // A completed file that never reported its total (e.g. the
+            // video, when only the audio reports a size) must still be
+            // credited: without an estimate the denominator is the
+            // current file alone, compute() reads just its raw progress,
+            // and the peak clamp froze the bar at the first file's
+            // equal-weight peak (50%) through the whole first half of
+            // the second file. Estimate each such file at the average
+            // known file size and credit it in full, so the bar keeps
+            // moving through the second file instead.
+            val completedUnsized = (0 until fileIndex).count { it !in fileTotals }
+            if (completedUnsized > 0) {
+                val estimate = knownTotal / fileTotals.size * completedUnsized
+                total += estimate
+                downloaded += estimate
+            }
             if (fileIndex !in fileTotals) {
                 // The current file has been seen (its Destination line
                 // arrived) but never reported its total — e.g. the audio

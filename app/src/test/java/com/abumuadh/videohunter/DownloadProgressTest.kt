@@ -262,6 +262,41 @@ class DownloadProgressTest {
     }
 
     @Test
+    fun firstFileWithoutTotalBarAdvancesDuringSecondFile() {
+        // Regression (كونان المراجع): the estimate reserve covered only
+        // the current file, so a first file that never reported its
+        // total was credited nothing once the second file reported
+        // one: compute() read just the audio's raw progress and the
+        // peak clamp froze the bar at 50% through the audio's first
+        // half, then jumped. A completed unsized file now gets an
+        // estimate credited in full.
+        val aggregator = DownloadProgressAggregator(expectedFiles = 2)
+        val updates = listOf(
+            aggregator.onCallback(0f, "[download] Destination: /tmp/video.f137.mp4"),
+            // No total size on the first file's lines at all.
+            aggregator.onCallback(0.5f, "[download]  50.0% at 5.00MiB/s ETA 00:10"),
+            aggregator.onCallback(1f, "[download] 100% in 00:20"),
+            aggregator.onCallback(0f, "[download] Destination: /tmp/video.f140.m4a"),
+            aggregator.onCallback(0.1f, "[download]  10.0% of    8.00MiB at 5.00MiB/s ETA 00:01"),
+            aggregator.onCallback(0.3f, "[download]  30.0% of    8.00MiB at 5.00MiB/s ETA 00:01"),
+            aggregator.onCallback(0.5f, "[download]  50.0% of    8.00MiB at 5.00MiB/s ETA 00:01"),
+            aggregator.onCallback(0.9f, "[download]  90.0% of    8.00MiB at 5.00MiB/s ETA 00:01"),
+            aggregator.onCallback(1f, "[download] 100% of    8.00MiB in 00:02"),
+        )
+
+        assertMonotonic(updates)
+        assertEquals(0.50f, updates[2].progress, 0.0001f)
+        // Already past the first file's peak early in the audio, and
+        // moving at every step instead of frozen at 50%.
+        assertTrue("audio 10% past 50%", updates[4].progress > 0.50f)
+        assertTrue("bar moves at audio 30%", updates[5].progress > updates[4].progress)
+        assertTrue("bar moves at audio 50%", updates[6].progress > updates[5].progress)
+        // The 99% cap is reached only at the very end.
+        assertTrue("audio 90% below 99%", updates[7].progress < 0.99f)
+        assertEquals(0.99f, updates[8].progress, 0.0001f)
+    }
+
+    @Test
     fun secondFileWithoutTotalDoesNotJumpTo99AtItsStart() {
         // Regression (كونان المراجع): the video file reported its total
         // but the audio file never did. The denominator was the finished
