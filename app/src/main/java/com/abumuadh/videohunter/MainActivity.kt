@@ -2681,6 +2681,16 @@ class DownloadController(
         //    Cancellable: same process id + socket timeout as the download.
         state = state.copy(phase = Phase.FETCHING_INFO)
         emit(state)
+        // Check immediately before fetchInfo, not only earlier: cancel()
+        // destroys the engine process at press time, but the process is
+        // registered inside YoutubeDL.execute when fetchInfo/download
+        // actually starts. A cancel landing in between destroyed
+        // nothing, so the flag must be re-read at the last moment
+        // before starting engine work (and again in progress callbacks).
+        if (cancelled) {
+            emit(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
+            return
+        }
         var meta: VideoMeta? = null
         runCatching { engine.fetchInfo(url, id) }
             .onSuccess {
@@ -2747,7 +2757,22 @@ class DownloadController(
                 stage = progressAggregator.initialStage(),
             )
             emit(state)
+            // Same last-moment check before download (see fetchInfo).
+            if (cancelled) {
+                emit(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
+                return
+            }
             engine.download(url, id, workDir, chosen.selector) { progress, etaSeconds, speed, line ->
+                if (cancelled) {
+                    // The cancel arrived before the engine registered
+                    // its process, so the destroy at press time hit
+                    // nothing. Now the process exists (it is reporting
+                    // progress): destroy it again and emit no
+                    // DOWNLOADING state, instead of downloading to the
+                    // end only to throw the result away.
+                    engine.cancel(id)
+                    return@download
+                }
                 val update = progressAggregator.onCallback(progress, line)
                 state = state.copy(
                     phase = Phase.DOWNLOADING,
