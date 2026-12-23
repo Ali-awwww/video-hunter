@@ -1,0 +1,33 @@
+name: توليد تحديث الفرق
+on:
+  release:
+    types: [published]
+permissions:
+  contents: write
+jobs:
+  delta:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: توليد الفرق من الإصدار السابق ورفعه
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE: com.abumuadh.videohunter
+          APK_PATTERN: "video-hunter-*-arm64.apk"
+        run: |
+          pip install --quiet bsdiff4
+          TAG="${{ github.event.release.tag_name }}"
+          TO="${TAG##*v}"
+          # السابق = أعلى إصدار مستقر أدنى من TO بفرز رقمي، لا أول
+          # عنصر بترتيب قائمة API (عيب كونان 2026-12-16).
+          PREV_TAG=$(gh api "repos/${{ github.repository }}/releases?per_page=100" | python3 scripts/select-prev-release.py --version "$TO")
+          if [ -z "$PREV_TAG" ]; then echo "لا إصدار سابق مستقر"; exit 0; fi
+          echo "الإصدار السابق للدلتا: $PREV_TAG"
+          FROM="${PREV_TAG##*v}"
+          gh release download "$TAG" --pattern "$APK_PATTERN" --output new.apk --clobber
+          gh release download "$PREV_TAG" --pattern "$APK_PATTERN" --output old.apk --clobber || { echo "لا APK سابق بنفس النمط"; exit 0; }
+          python3 scripts/make-delta.py --package "$PACKAGE" --from-version "$FROM" --to-version "$TO" --old old.apk --new new.apk --out "update-from-$FROM.delta"
+          gh release upload "$TAG" "update-from-$FROM.delta" --clobber
