@@ -54,6 +54,20 @@ class FallbackLibraryTest {
     }
 
     @Test
+    fun finishedDownloadWhoseTitleStartsWithDotAppearsAndTempStaysHidden() {
+        val dir = tempDir()
+        val done = write(dir, ".hack.mp4", 100, 1_700_000_000_000L)
+        val temp = write(dir, "..hack.mp4.12345.part", 50, 1_700_000_100_000L)
+
+        val library = mergeDownloads(
+            mediaStore = emptyList(),
+            fallback = fallbackDownloads(listOf(done, temp)) { "file://${it.name}" },
+        )
+
+        assertEquals(listOf(".hack.mp4"), library.map { it.name })
+    }
+
+    @Test
     fun sameDownloadInBothSourcesIsListedOnceFromMediaStore() {
         val dir = tempDir()
         val fallbackFile = write(dir, "clip.mp4", 500, 1_700_000_000_000L)

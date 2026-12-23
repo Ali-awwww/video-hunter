@@ -2115,11 +2115,13 @@ fun sortDownloads(items: List<DownloadedVideo>): List<DownloadedVideo> =
 /**
  * Downloads saved by the fallback path (app-specific folder) as library
  * rows. Temp copies from an interrupted fallback save (.name.<rand>.part)
- * are not finished downloads and stay hidden. Pure for tests; the caller
- * supplies how a file becomes a playable uri.
+ * are not finished downloads and stay hidden; the .part suffix alone marks
+ * them, since a finished download whose title starts with a dot (".hack")
+ * is a real file that must appear. Pure for tests; the caller supplies how
+ * a file becomes a playable uri.
  */
 fun fallbackDownloads(files: List<File>, uriOf: (File) -> String): List<DownloadedVideo> =
-    files.filter { it.isFile && !it.name.startsWith(".") && !it.name.endsWith(".part") }
+    files.filter { it.isFile && !it.name.endsWith(".part") }
         .map {
             DownloadedVideo(
                 name = it.name,
