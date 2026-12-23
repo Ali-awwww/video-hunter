@@ -184,6 +184,18 @@ var lastEngineInitError: String? = null
     private set
 
 /**
+ * قصّ عند [limit] وحدة UTF-16 دون ترك نصف إيموجي وحيدًا: take العادية
+ * قد تقسم زوج surrogate عند الحد فيظهر حرف تالف، فإذا انتهى القصّ
+ * بنصف أول وحيد حُذف أيضًا.
+ */
+internal fun String.takeSafe(limit: Int): String {
+    if (length <= limit) return this
+    var end = limit
+    if (end > 0 && this[end - 1].isHighSurrogate()) end--
+    return substring(0, end)
+}
+
+/**
  * يصنّف فشل تهيئة المحرك إلى سبب واضح للمستخدم، مع سطر تشخيصي صغير
  * (نوع الاستثناء ورسالته) حتى يظهر السبب الحقيقي من لقطة واحدة.
  */
@@ -198,7 +210,7 @@ fun classifyEngineInitError(error: Throwable): String {
             "تعذّر تجهيز محرك التنزيل على هذا الهاتف. أعد تشغيل التطبيق وحاول مجددًا."
     }
     val detail = chain.joinToString(" ← ") {
-        val msg = it.message?.take(120)?.replace('\n', ' ')
+        val msg = it.message?.takeSafe(120)?.replace('\n', ' ')
         if (msg.isNullOrBlank()) it.javaClass.simpleName else "${it.javaClass.simpleName}: $msg"
     }
     return "$main\nتفصيل تقني: $detail"
@@ -3198,7 +3210,7 @@ internal fun friendlyError(e: Exception): String {
             "connection" in noUrls || "name resolution" in noUrls ->
             "تعذّر الاتصال بالمنصة. تحقق من الإنترنت وحاول مجددًا."
         else -> {
-            val detail = e.message?.lineSequence()?.lastOrNull { it.isNotBlank() }?.take(180)
+            val detail = e.message?.lineSequence()?.lastOrNull { it.isNotBlank() }?.takeSafe(180)
             "فشل التنزيل." + (detail?.let { "\nتفاصيل: $it" } ?: "")
         }
     }

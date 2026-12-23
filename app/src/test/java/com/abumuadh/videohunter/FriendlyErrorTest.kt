@@ -137,4 +137,12 @@ class FriendlyErrorTest {
                 .contains("خاص أو يتطلب تسجيل دخول")
         )
     }
+
+    @Test fun detailTruncationDoesNotSplitEmojiAtLimit() {
+        // 179 chars then an emoji: take(180) would keep only its high
+        // surrogate, showing a corrupt character in the detail line.
+        val msg = friendlyError(Exception("x".repeat(179) + "😀tail"))
+        assertFalse(msg.any { Character.isSurrogate(it) })
+        assertTrue(msg.contains("x".repeat(179)))
+    }
 }
