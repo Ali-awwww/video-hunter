@@ -27,6 +27,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -1082,149 +1083,161 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
         onDispose { loop.stop() }
     }
 
-    Column(
-        modifier = Modifier.fillMaxSize().background(Color.Black)
-            .padding(if (fullscreen) 0.dp else 16.dp),
+    // Windowed landscape (e.g. after leaving fullscreen, which restores
+    // UNSPECIFIED orientation) is only ~360-412dp tall: a fixed 240dp
+    // video pushed the play/fullscreen/back buttons off the bottom.
+    // The windowed video height now shrinks to fit the screen, and the
+    // column scrolls as a fallback (error message, large fonts).
+    // Fullscreen keeps weight(1f) and no scroll.
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxSize().background(Color.Black),
     ) {
-        if (!fullscreen) {
-            Text(video.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 2)
-            Spacer(Modifier.height(12.dp))
-        }
-        AndroidView(
-            factory = { ctx ->
-                VideoView(ctx).apply {
-                    setVideoURI(Uri.parse(video.uri))
-                    setOnPreparedListener { mp ->
-                        mediaPlayer = mp
-                        durationMs = mp.duration
-                        // Resume where recreation interrupted us: same
-                        // position, playing only if it was playing.
-                        val resume = playerResume(positionMs, resumePlaying, mp.duration)
-                        if (resume.seekToMs > 0) seekTo(resume.seekToMs)
-                        positionMs = resume.seekToMs
-                        // Play only with audio focus, so the video never
-                        // fights another app or a call for sound. If
-                        // focus is refused, stay paused for manual play.
-                        val play = resume.shouldPlay && requestPlayerAudioFocus()
-                        if (play) start()
-                        isPlaying = play
-                        if (resume.shouldPlay && !play) resumePlaying = false
-                        prepared = true
-                        errorMessage = null
-                    }
-                    // Finished: rewind the saved state so leaving and
-                    // reopening this video replays it from the start,
-                    // playing, instead of reopening paused at the end.
-                    // The slider shows 0:00 with «تشغيل» ready meanwhile.
-                    setOnCompletionListener {
-                        completed = true
-                        isPlaying = false
-                        positionMs = 0
-                        resumePlaying = true
-                        applyPauseTransition(playerManualControl(pauseState))
-                        abandonPlayerAudioFocus()
-                    }
-                    // Without this, an unsupported codec (some webm/opus)
-                    // or a deleted/corrupt file left prepared=false with
-                    // dead controls and only VideoView's default English
-                    // dialog. Returning true suppresses that dialog; the
-                    // Arabic message and «عودة» below replace it.
-                    setOnErrorListener { _, what, extra ->
-                        val error = playerErrorState(what, extra)
-                        errorMessage = error.message
-                        isPlaying = error.isPlaying
-                        resumePlaying = error.resumePlaying
-                        prepared = error.prepared
-                        applyPauseTransition(playerManualControl(pauseState))
-                        abandonPlayerAudioFocus()
-                        stopPlayback()
-                        true
-                    }
-                    videoView = this
-                }
-            },
-            // Fullscreen: the video takes whatever height remains after
-            // the slider, time and buttons, so the controls always stay
-            // on screen in landscape instead of sliding off under a fixed
-            // 320dp video. Windowed keeps its fixed 240dp height.
-            modifier = Modifier.fillMaxWidth()
-                .then(if (fullscreen) Modifier.weight(1f) else Modifier.height(240.dp))
-                .semantics { contentDescription = "مشغل الفيديو" },
-        )
-        Spacer(Modifier.height(12.dp))
-        errorMessage?.let { message ->
-            Text(message, color = Color(0xFFFFB4AB), fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
-            Button(
-                onClick = onBack,
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Emerald, contentColor = Color(0xFF04241B)),
-                modifier = Modifier.semantics { contentDescription = "عودة من خطأ التشغيل" },
-            ) { Text("عودة", fontWeight = FontWeight.Bold) }
-            Spacer(Modifier.height(12.dp))
-        }
-        Slider(
-            enabled = errorMessage == null,
-            value = if (durationMs > 0) positionMs.toFloat() / durationMs else 0f,
-            onValueChange = { fraction ->
-                // Preview only while dragging: no seekTo per movement
-                // (a stream of seeks), and dragging stops the poll loop
-                // from snapping the thumb back mid-drag.
-                dragging = true
-                if (durationMs > 0) {
-                    positionMs = (fraction * durationMs).toInt()
-                    completed = false
-                }
-            },
-            onValueChangeFinished = {
-                if (dragging) {
-                    dragging = false
-                    if (durationMs > 0) videoView?.seekTo(positionMs)
-                }
-            },
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "شريط تقدم الفيديو" },
-        )
-        Text(
-            "${formatDuration((positionMs / 1000).toLong())} / ${formatDuration((durationMs / 1000).toLong())}",
-            color = Muted, fontSize = 13.sp,
-        )
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(
-                enabled = errorMessage == null,
-                onClick = {
-                    videoView?.let {
-                        // Manual control cancels any owed auto-resume:
-                        // pausing by hand then leaving must not restart
-                        // playback on return.
-                        applyPauseTransition(playerManualControl(pauseState))
-                        if (it.isPlaying) {
-                            it.pause(); isPlaying = false; resumePlaying = false
-                            abandonPlayerAudioFocus()
-                        } else if (requestPlayerAudioFocus()) {
-                            // A fresh manual play always starts at full
-                            // volume: a duck from an earlier focus
-                            // request (since abandoned, so no GAIN is
-                            // coming) must not carry into this play.
-                            mediaPlayer?.setVolume(1f, 1f)
-                            it.start(); isPlaying = true; resumePlaying = true; completed = false
+        val windowedVideoHeight = windowedPlayerVideoHeightDp(maxHeight.value.toInt()).dp
+        Column(
+            modifier = Modifier.fillMaxSize()
+                .then(if (fullscreen) Modifier else Modifier.verticalScroll(rememberScrollState()))
+                .padding(if (fullscreen) 0.dp else 16.dp),
+        ) {
+            if (!fullscreen) {
+                Text(video.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 2)
+                Spacer(Modifier.height(12.dp))
+            }
+            AndroidView(
+                factory = { ctx ->
+                    VideoView(ctx).apply {
+                        setVideoURI(Uri.parse(video.uri))
+                        setOnPreparedListener { mp ->
+                            mediaPlayer = mp
+                            durationMs = mp.duration
+                            // Resume where recreation interrupted us: same
+                            // position, playing only if it was playing.
+                            val resume = playerResume(positionMs, resumePlaying, mp.duration)
+                            if (resume.seekToMs > 0) seekTo(resume.seekToMs)
+                            positionMs = resume.seekToMs
+                            // Play only with audio focus, so the video never
+                            // fights another app or a call for sound. If
+                            // focus is refused, stay paused for manual play.
+                            val play = resume.shouldPlay && requestPlayerAudioFocus()
+                            if (play) start()
+                            isPlaying = play
+                            if (resume.shouldPlay && !play) resumePlaying = false
+                            prepared = true
+                            errorMessage = null
                         }
+                        // Finished: rewind the saved state so leaving and
+                        // reopening this video replays it from the start,
+                        // playing, instead of reopening paused at the end.
+                        // The slider shows 0:00 with «تشغيل» ready meanwhile.
+                        setOnCompletionListener {
+                            completed = true
+                            isPlaying = false
+                            positionMs = 0
+                            resumePlaying = true
+                            applyPauseTransition(playerManualControl(pauseState))
+                            abandonPlayerAudioFocus()
+                        }
+                        // Without this, an unsupported codec (some webm/opus)
+                        // or a deleted/corrupt file left prepared=false with
+                        // dead controls and only VideoView's default English
+                        // dialog. Returning true suppresses that dialog; the
+                        // Arabic message and «عودة» below replace it.
+                        setOnErrorListener { _, what, extra ->
+                            val error = playerErrorState(what, extra)
+                            errorMessage = error.message
+                            isPlaying = error.isPlaying
+                            resumePlaying = error.resumePlaying
+                            prepared = error.prepared
+                            applyPauseTransition(playerManualControl(pauseState))
+                            abandonPlayerAudioFocus()
+                            stopPlayback()
+                            true
+                        }
+                        videoView = this
                     }
                 },
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Emerald, contentColor = Color(0xFF04241B)),
-                modifier = Modifier.semantics { contentDescription = "تشغيل أو إيقاف" },
-            ) { Text(if (isPlaying) "⏸ إيقاف" else "▶ تشغيل", fontWeight = FontWeight.Bold) }
-            OutlinedButton(
-                onClick = {
-                    fullscreen = !fullscreen
-                    (context as? android.app.Activity)?.requestedOrientation =
-                        if (fullscreen) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                        else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                // Fullscreen: the video takes whatever height remains after
+                // the slider, time and buttons. Windowed: 240dp on tall
+            // screens, shrinking on short landscape screens so every
+            // control stays visible (see windowedPlayerVideoHeightDp).
+            modifier = Modifier.fillMaxWidth()
+                .then(if (fullscreen) Modifier.weight(1f) else Modifier.height(windowedVideoHeight))
+                    .semantics { contentDescription = "مشغل الفيديو" },
+            )
+            Spacer(Modifier.height(12.dp))
+            errorMessage?.let { message ->
+                Text(message, color = Color(0xFFFFB4AB), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = onBack,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Emerald, contentColor = Color(0xFF04241B)),
+                    modifier = Modifier.semantics { contentDescription = "عودة من خطأ التشغيل" },
+                ) { Text("عودة", fontWeight = FontWeight.Bold) }
+                Spacer(Modifier.height(12.dp))
+            }
+            Slider(
+                enabled = errorMessage == null,
+                value = if (durationMs > 0) positionMs.toFloat() / durationMs else 0f,
+                onValueChange = { fraction ->
+                    // Preview only while dragging: no seekTo per movement
+                    // (a stream of seeks), and dragging stops the poll loop
+                    // from snapping the thumb back mid-drag.
+                    dragging = true
+                    if (durationMs > 0) {
+                        positionMs = (fraction * durationMs).toInt()
+                        completed = false
+                    }
                 },
-                shape = RoundedCornerShape(14.dp),
-            ) { Text(if (fullscreen) "تصغير" else "ملء الشاشة") }
-            OutlinedButton(onClick = onBack, shape = RoundedCornerShape(14.dp)) { Text("عودة") }
+                onValueChangeFinished = {
+                    if (dragging) {
+                        dragging = false
+                        if (durationMs > 0) videoView?.seekTo(positionMs)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "شريط تقدم الفيديو" },
+            )
+            Text(
+                "${formatDuration((positionMs / 1000).toLong())} / ${formatDuration((durationMs / 1000).toLong())}",
+                color = Muted, fontSize = 13.sp,
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    enabled = errorMessage == null,
+                    onClick = {
+                        videoView?.let {
+                            // Manual control cancels any owed auto-resume:
+                            // pausing by hand then leaving must not restart
+                            // playback on return.
+                            applyPauseTransition(playerManualControl(pauseState))
+                            if (it.isPlaying) {
+                                it.pause(); isPlaying = false; resumePlaying = false
+                                abandonPlayerAudioFocus()
+                            } else if (requestPlayerAudioFocus()) {
+                                // A fresh manual play always starts at full
+                                // volume: a duck from an earlier focus
+                                // request (since abandoned, so no GAIN is
+                                // coming) must not carry into this play.
+                                mediaPlayer?.setVolume(1f, 1f)
+                                it.start(); isPlaying = true; resumePlaying = true; completed = false
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Emerald, contentColor = Color(0xFF04241B)),
+                    modifier = Modifier.semantics { contentDescription = "تشغيل أو إيقاف" },
+                ) { Text(if (isPlaying) "⏸ إيقاف" else "▶ تشغيل", fontWeight = FontWeight.Bold) }
+                OutlinedButton(
+                    onClick = {
+                        fullscreen = !fullscreen
+                        (context as? android.app.Activity)?.requestedOrientation =
+                            if (fullscreen) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                            else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                ) { Text(if (fullscreen) "تصغير" else "ملء الشاشة") }
+                OutlinedButton(onClick = onBack, shape = RoundedCornerShape(14.dp)) { Text("عودة") }
+            }
         }
     }
 }
@@ -1939,6 +1952,32 @@ enum class PlayerBackAction { ExitFullscreen, GoHome }
  */
 fun playerBackAction(fullscreen: Boolean): PlayerBackAction =
     if (fullscreen) PlayerBackAction.ExitFullscreen else PlayerBackAction.GoHome
+
+/**
+ * Height reserved below/above the video in the windowed player: vertical
+ * padding (32) + two-line title (48) + spacers (36) + seek slider (48) +
+ * time text (18) + buttons row (40), plus slack for font scaling.
+ */
+const val WINDOWED_PLAYER_CONTROLS_RESERVE_DP = 240
+
+/** Windowed video height on a tall (portrait) screen. */
+const val WINDOWED_PLAYER_VIDEO_MAX_DP = 240
+
+/**
+ * Windowed video height for a screen of [screenHeightDp]: the usual
+ * 240dp on tall screens, shrinking on short (landscape) screens so the
+ * title, slider, time and the play/fullscreen/back buttons all stay on
+ * screen instead of sliding off the bottom. Pure for tests.
+ */
+fun windowedPlayerVideoHeightDp(screenHeightDp: Int): Int =
+    minOf(
+        WINDOWED_PLAYER_VIDEO_MAX_DP,
+        (screenHeightDp - WINDOWED_PLAYER_CONTROLS_RESERVE_DP).coerceAtLeast(0),
+    )
+
+/** Total windowed player content height; must not exceed the screen. */
+fun windowedPlayerContentHeightDp(screenHeightDp: Int): Int =
+    WINDOWED_PLAYER_CONTROLS_RESERVE_DP + windowedPlayerVideoHeightDp(screenHeightDp)
 
 /**
  * Whether an open player must close back to home: only when the
