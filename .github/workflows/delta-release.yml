@@ -24,10 +24,17 @@ jobs:
           # السابق = أعلى إصدار مستقر أدنى من TO بفرز رقمي، لا أول
           # عنصر بترتيب قائمة API (عيب كونان 2026-12-16).
           PREV_TAG=$(gh api "repos/${{ github.repository }}/releases?per_page=100" | python3 scripts/select-prev-release.py --version "$TO")
-          if [ -z "$PREV_TAG" ]; then echo "لا إصدار سابق مستقر"; exit 0; fi
+          # لا أخضر بلا دلتا: غياب السابق أو APK أيٍّ من الطرفين فشل
+          # صريح (exit 1) لا نجاح صامت (عيب كونان 2490).
+          if [ -z "$PREV_TAG" ]; then echo "لا إصدار سابق مستقر — فشل صريح، لا دلتا" >&2; exit 1; fi
           echo "الإصدار السابق للدلتا: $PREV_TAG"
           FROM="${PREV_TAG##*v}"
-          gh release download "$TAG" --pattern "$APK_PATTERN" --output new.apk --clobber
-          gh release download "$PREV_TAG" --pattern "$APK_PATTERN" --output old.apk --clobber || { echo "لا APK سابق بنفس النمط"; exit 0; }
+          # APK الجديد قد لا يكون اكتمل رفعه لحظة نشر الإصدار ولا يُعاد
+          # تشغيل السير عند رفع الأصول، فانتظر ظهوره بإعادة محاولة
+          # محدودة (30 محاولة كل 20 ثانية = حتى نحو 10 دقائق) ثم فشل
+          # صريح. في v0.3.72 فشل السير 51357377219 بـ no assets to
+          # download قبل اكتمال الرفع بنحو 14 ثانية.
+          bash scripts/download-release-apk.sh "$TAG" "$APK_PATTERN" new.apk 30 20
+          bash scripts/download-release-apk.sh "$PREV_TAG" "$APK_PATTERN" old.apk 3 10
           python3 scripts/make-delta.py --package "$PACKAGE" --from-version "$FROM" --to-version "$TO" --old old.apk --new new.apk --out "update-from-$FROM.delta"
           gh release upload "$TAG" "update-from-$FROM.delta" --clobber

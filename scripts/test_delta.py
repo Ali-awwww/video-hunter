@@ -7,7 +7,11 @@
 import hashlib
 import importlib.util
 import json
+import os
 import pathlib
+import stat
+import subprocess
+import tempfile
 import unittest
 
 HERE = pathlib.Path(__file__).parent
@@ -46,6 +50,64 @@ class DeltaTest(unittest.TestCase):
         ]
         self.assertEqual(select_prev.select_prev("0.3.71", releases), "v0.3.70")
         self.assertEqual(select_prev.select_prev("0.3.69", releases), "")
+
+
+class DownloadReleaseApkTest(unittest.TestCase):
+    """حالتا عيب كونان 2490 بـ gh وهمي: APK الجديد يظهر بعد محاولات
+    فيُنتظر (في v0.3.72 فشل السير 51357377219 بـ no assets to download
+    قبل اكتمال رفع APK)، وغياب APK السابق فشل صريح exit 1 لا exit 0
+    صامت. معيار القبول: دلتا أو سير أحمر، لا أخضر بلا دلتا."""
+
+    def run_downloader(self, succeed_on_attempt, attempts):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            counter = tmp / "calls"
+            stub = tmp / "gh"
+            stub.write_text(
+                "#!/bin/bash\n"
+                f'count=$(cat "{counter}" 2>/dev/null || echo 0)\n'
+                "count=$((count + 1))\n"
+                f'echo "$count" > "{counter}"\n'
+                f'if [ "$count" -lt {succeed_on_attempt} ]; then exit 1; fi\n'
+                'while [ $# -gt 0 ]; do\n'
+                '  if [ "$1" = "--output" ]; then printf "APK-BYTES" > "$2"; fi\n'
+                "  shift\n"
+                "done\n"
+                "exit 0\n"
+            )
+            stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+            out = tmp / "new.apk"
+            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}")
+            proc = subprocess.run(
+                ["bash", str(HERE / "download-release-apk.sh"),
+                 "v0.3.72", "video-hunter-*-arm64.apk", str(out),
+                 str(attempts), "0"],
+                capture_output=True, text=True, env=env,
+            )
+            calls = int(counter.read_text()) if counter.exists() else 0
+            content = out.read_bytes() if out.exists() else b""
+            return proc, calls, content
+
+    def test_new_apk_appearing_late_is_waited_for(self):
+        # APK الجديد غير مرفق أول محاولتين ثم يظهر في الثالثة.
+        proc, calls, content = self.run_downloader(succeed_on_attempt=3, attempts=5)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(calls, 3)
+        self.assertEqual(content, b"APK-BYTES")
+
+    def test_missing_previous_apk_fails_explicitly_not_silently(self):
+        # APK السابق غائب دائمًا: exit 1 صريح بعد استنفاد المحاولات.
+        proc, calls, content = self.run_downloader(succeed_on_attempt=99, attempts=2)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual(calls, 2)
+        self.assertEqual(content, b"")
+
+    def test_workflow_has_no_silent_green_path(self):
+        workflow = (HERE.parent / ".github" / "workflows"
+                    / "delta-release.yml").read_text(encoding="utf-8")
+        self.assertNotIn("exit 0", workflow)
+        self.assertIn('download-release-apk.sh "$TAG"', workflow)
+        self.assertIn('download-release-apk.sh "$PREV_TAG"', workflow)
 
 
 if __name__ == "__main__":
