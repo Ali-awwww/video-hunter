@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import stat
 import subprocess
 import tempfile
@@ -108,6 +109,54 @@ class DownloadReleaseApkTest(unittest.TestCase):
         self.assertNotIn("exit 0", workflow)
         self.assertIn('download-release-apk.sh "$TAG"', workflow)
         self.assertIn('download-release-apk.sh "$PREV_TAG"', workflow)
+
+
+class WorkflowPinningTest(unittest.TestCase):
+    """عيب كونان 2515: سير الدلتا بصلاحية contents:write كان ينفّذ
+    كودًا غير مثبّت (actions/checkout@v4 وsetup-python@v5 بوسوم
+    قابلة للتحرك وpip install bsdiff4 دون إصدار أو بصمة). التثبيت:
+    SHA كامل لكل فعل، وbsdiff4 بإصدار وبصمات SHA-256 في requirements
+    تُثبَّت بـ--require-hashes، مع بقاء توليد الدلتا ورفعها كما هما."""
+
+    def workflow(self):
+        return (HERE.parent / ".github" / "workflows"
+                / "delta-release.yml").read_text(encoding="utf-8")
+
+    def test_actions_pinned_by_full_sha_not_movable_tag(self):
+        uses = re.findall(r"uses:\s*(\S+)", self.workflow())
+        self.assertEqual(len(uses), 2, uses)
+        for ref in uses:
+            self.assertRegex(
+                ref, r"^actions/(checkout|setup-python)@[0-9a-f]{40}$", ref)
+        self.assertNotIn("actions/checkout@v", self.workflow())
+        self.assertNotIn("actions/setup-python@v", self.workflow())
+
+    def test_bsdiff4_pinned_by_version_and_hashes(self):
+        workflow = self.workflow()
+        self.assertIn(
+            "pip install --quiet --require-hashes "
+            "-r scripts/requirements-delta.txt", workflow)
+        self.assertNotRegex(workflow, r"pip install[^\n]*\bbsdiff4\b")
+        requirements = (HERE / "requirements-delta.txt").read_text(
+            encoding="utf-8")
+        self.assertRegex(requirements, r"(?m)^bsdiff4==\d+\.\d+\.\d+")
+        hashes = re.findall(r"--hash=sha256:([0-9a-f]{64})", requirements)
+        # بصمة لكل ملف cp312 على الأقل بصمة عجلة manylinux x86_64
+        # التي يثبّتها مشغّل ubuntu وبصمة الـsdist.
+        self.assertGreaterEqual(len(hashes), 2)
+        self.assertIn(
+            "61ef68db8fb42c084850aeedb8331b247dba60eccf3dfdc26295d6d622b2296d",
+            hashes)
+        self.assertIn(
+            "8fccc83b422385cc0227acb0ad2c3d86f8d32668c7c75752bff5b56700aaf28f",
+            hashes)
+
+    def test_delta_generation_and_upload_unchanged(self):
+        workflow = self.workflow()
+        self.assertIn("python3 scripts/make-delta.py", workflow)
+        self.assertIn('gh release upload "$TAG" "update-from-$FROM.delta"',
+                      workflow)
+        self.assertIn("contents: write", workflow)
 
 
 if __name__ == "__main__":

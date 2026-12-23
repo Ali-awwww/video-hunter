@@ -1,0 +1,21 @@
+# تبعية سير توليد الدلتا مثبّتة بالإصدار والبصمة (مهمة كونان 2515):
+# لا يُثبَّت إلا ملف bsdiff4 1.4.4 لبايثون 3.12 (أو sdist) بصمته
+# SHA-256 إحدى البصمات التالية، والسير يستعمل --require-hashes.
+# البصمات مأخوذة من PyPI لملفات cp312 كلها وللـsdist.
+bsdiff4==1.4.4 \
+    --hash=sha256:0dfe424f3090b4a3e82d14bb36789e3a4edd922a5176b4c2ee418d34af807596 \
+    --hash=sha256:4397b35c14f673c828394e564230eb5d2f885e047544f0b9949075c9ddbeb5f5 \
+    --hash=sha256:175aab8a6b042853b01e3dca96600cbe14c05fe562e9467dcf5742d0b6272312 \
+    --hash=sha256:b8eeaec5efe8fafe1793e027580e5275497ba5688edb3cecc744685cc3c2d2a2 \
+    --hash=sha256:2ca0b1d6124e5f6e71d53b12c004af0900484796a7343040f6b81fa6c6272439 \
+    --hash=sha256:61ef68db8fb42c084850aeedb8331b247dba60eccf3dfdc26295d6d622b2296d \
+    --hash=sha256:71139fd95a20d15453315e33698542d73ddd067c48efd182c3dde47bae0909c0 \
+    --hash=sha256:7fec0956e740f502b598e2135bfe272365b3a2b6f263fcd44b5ffa55d6686393 \
+    --hash=sha256:76112509591e183274326cfc09a738e60c467df638fd3535e5f97d2bc838289c \
+    --hash=sha256:23c23c801531286bed78a7544dfffa236efc1662ce065033f76f68ef56be06bf \
+    --hash=sha256:d2067a0718c0e5a16fd915f911b4d1c588389ea6b48130e671991abcb0519252 \
+    --hash=sha256:5684c5e4119d894f60a8c10ea32947789ba1995868ffc72f888846773f43e9ad \
+    --hash=sha256:30f52821667b903e982d4b80ddcbacbe73993eff39de38dff5adbc742ef042ad \
+    --hash=sha256:b3c14c3b864110788c19456e3e534b1e9d17bfb6a3cad22004e2c5cc886feff6 \
+    --hash=sha256:118e90db0a1bab89d0b30b02167f5e93828f7a9e9cf709c216ca8c57ecd14f2b \
+    --hash=sha256:8fccc83b422385cc0227acb0ad2c3d86f8d32668c7c75752bff5b56700aaf28f
