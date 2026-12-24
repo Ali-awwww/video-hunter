@@ -356,4 +356,55 @@ class QualityOptionsTest {
         val unknown = buildQualityOptions(VideoMeta("t", "p", 1, emptyList()))
         assertEquals(listOf("أفضل جودة تلقائيًا", "صوت فقط"), unknown.map { it.label })
     }
+
+    @Test
+    fun mergedRowWithSeparateAudioIncludesAudioSize() {
+        // Regression (كونان المراجع، task_6656f9d0f91c8d7d0041d0dc17072d12):
+        // a merged 360p representative (8MB, carries audio) beside a
+        // separate audio track (3MB) showed «نحو 8 ميغابايت», while its
+        // own selector bv*[caps]+ba and expectedFiles=2 download two
+        // files. The displayed size must be the sum, 11MB.
+        val options = buildQualityOptions(
+            VideoMeta(
+                "t", "p", 60,
+                listOf(
+                    FormatInfo(height = 360, width = 640, fps = 30.0, sizeBytes = 8_000_000, hasVideo = true, hasAudio = true, ext = "mp4"),
+                    FormatInfo(height = 0, width = 0, sizeBytes = 3_000_000, hasVideo = false, hasAudio = true, ext = "m4a"),
+                ),
+            ),
+        )
+        val row = options.single { it.label == "360p" }
+        assertEquals("bv*[width<=640][height<=360]+ba/b[width<=640][height<=360]", row.selector)
+        assertEquals(2, row.expectedFiles)
+        assertTrue(row.detail, row.detail.contains("نحو 11 ميغابايت"))
+
+        // Separate audio of unknown size: the merged file alone would
+        // understate the two-file total, so hide the size.
+        val unknownAudio = buildQualityOptions(
+            VideoMeta(
+                "t", "p", 60,
+                listOf(
+                    FormatInfo(height = 360, width = 640, fps = 30.0, sizeBytes = 8_000_000, hasVideo = true, hasAudio = true, ext = "mp4"),
+                    FormatInfo(height = 0, width = 0, sizeBytes = 0, hasVideo = false, hasAudio = true, ext = "m4a"),
+                ),
+            ),
+        )
+        val hidden = unknownAudio.single { it.label == "360p" }
+        assertEquals(2, hidden.expectedFiles)
+        assertTrue(hidden.detail, "نحو" !in hidden.detail)
+        assertTrue(hidden.detail, "ميغابايت" !in hidden.detail)
+
+        // Merged only, no separate track: its own size is the whole file.
+        val mergedOnly = buildQualityOptions(
+            VideoMeta(
+                "t", "p", 60,
+                listOf(
+                    FormatInfo(height = 360, width = 640, fps = 30.0, sizeBytes = 8_000_000, hasVideo = true, hasAudio = true, ext = "mp4"),
+                ),
+            ),
+        )
+        val alone = mergedOnly.single { it.label == "360p" }
+        assertEquals(1, alone.expectedFiles)
+        assertTrue(alone.detail, alone.detail.contains("نحو 8 ميغابايت"))
+    }
 }

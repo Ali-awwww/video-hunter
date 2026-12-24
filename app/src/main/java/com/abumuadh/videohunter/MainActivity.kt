@@ -1909,16 +1909,22 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
             // size from the detail instead of understating it.
             // Unknown acodec: with no separate audio the format's own
             // size is the whole (merged or silent) file; with separate
-            // audio it might be merged (size alone) or video-only
-            // (size+audio), so hide rather than guess either way.
-            val size = if (best.sizeBytes > 0 &&
-                (best.hasAudio || silentSource ||
-                    (best.audioKnown && bestAudioSize > 0) ||
-                    (!best.audioKnown && !hasSeparateAudio))
-            ) {
-                best.sizeBytes +
-                    if (best.hasAudio || !best.audioKnown) 0 else bestAudioSize
-            } else 0
+            // audio it might be merged or video-only, so hide rather
+            // than guess either way.
+            // A merged representative (hasAudio) with a separate audio
+            // track still downloads TWO files: the selector is
+            // bv*[caps]+ba and expectedFiles=2, and bv* may pick the
+            // merged format itself before +ba adds the separate track.
+            // Its size must therefore include bestAudioSize too (and
+            // hide when that is unknown), not the merged file alone.
+            val size = when {
+                best.sizeBytes <= 0 -> 0
+                !best.audioKnown ->
+                    if (hasSeparateAudio) 0 else best.sizeBytes
+                hasSeparateAudio ->
+                    if (bestAudioSize > 0) best.sizeBytes + bestAudioSize else 0
+                else -> best.sizeBytes
+            }
             // The p-label is the short side by convention: a portrait
             // 1080×1920 reel is 1080p, not 1920p. Full dimensions stay in
             // the detail line, and the selector caps BOTH dimensions of
