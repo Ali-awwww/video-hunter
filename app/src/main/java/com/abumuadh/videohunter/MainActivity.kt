@@ -2225,10 +2225,20 @@ fun playerErrorState(what: Int, extra: Int): PlayerErrorState {
     )
 }
 
-/** Newest first, videos and audio only, no empty rows. Pure for tests. */
+/**
+ * Newest first, videos and audio only, no empty rows. Pure for tests.
+ * modifiedSec has one-second resolution and neither the MediaStore query
+ * nor the fallback folder listing guarantees an input order, so ties break
+ * by name then uri: two downloads finished in the same second keep the
+ * same relative order across refreshes instead of swapping places.
+ */
 fun sortDownloads(items: List<DownloadedVideo>): List<DownloadedVideo> =
     items.filter { it.name.isNotBlank() && it.sizeBytes > 0 }
-        .sortedByDescending { it.modifiedSec }
+        .sortedWith(
+            compareByDescending<DownloadedVideo> { it.modifiedSec }
+                .thenBy { it.name }
+                .thenBy { it.uri },
+        )
 
 /**
  * Downloads saved by the fallback path (app-specific folder) as library
