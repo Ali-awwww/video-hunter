@@ -69,7 +69,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
@@ -743,6 +745,13 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
     }
 }
 
+/** منطقة حية مهذبة: قارئ الشاشة يعلن تغيّر النص دون مقاطعة. */
+private fun Modifier.liveRegionPolite(): Modifier =
+    semantics { liveRegion = LiveRegionMode.Polite }
+
+// عيب كونان 2557: نصوص المراحل والنتيجة مناطق حية مهذبة
+// (liveRegion=Polite) فيسمع TalkBack اختيار الجودة والنجاح
+// والفشل والإلغاء دون المرور على البطاقة، ودون إعلان كل نسبة.
 @Composable
 private fun StatusCard(
     state: DownloadUiState,
@@ -769,7 +778,7 @@ private fun StatusCard(
             }
             when (state.phase) {
                 Phase.CHOOSING_QUALITY -> {
-                    Text("اختر جودة التنزيل:", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text("اختر جودة التنزيل:", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.liveRegionPolite())
                     Spacer(Modifier.height(10.dp))
                     state.qualityOptions.forEach { option ->
                         OutlinedButton(
@@ -786,8 +795,8 @@ private fun StatusCard(
                     }
                     Text("زر الإلغاء في الأعلى يعود دون تنزيل.", color = Muted, fontSize = 12.sp)
                 }
-                Phase.PREPARING -> Text("جارٍ تجهيز محرك التنزيل…", color = Color.White)
-                Phase.FETCHING_INFO -> Text("جارٍ جلب معلومات الفيديو…", color = Color.White)
+                Phase.PREPARING -> Text("جارٍ تجهيز محرك التنزيل…", color = Color.White, modifier = Modifier.liveRegionPolite())
+                Phase.FETCHING_INFO -> Text("جارٍ جلب معلومات الفيديو…", color = Color.White, modifier = Modifier.liveRegionPolite())
                 Phase.DOWNLOADING -> {
                     LinearProgressIndicator(
                         progress = { state.progress.coerceIn(0f, 1f) },
@@ -806,12 +815,15 @@ private fun StatusCard(
                         DownloadStage.MERGING -> "جارٍ الدمج…"
                         else -> "جارٍ التنزيل…"
                     }
-                    Text("$stageText $parts", color = Color.White)
+                    // المرحلة وحدها منطقة حية؛ النسبة والسرعة تتغيران كل
+                    // تحديث فلا تُعلنان حتى لا يثرثر قارئ الشاشة.
+                    Text(stageText, color = Color.White, modifier = Modifier.liveRegionPolite())
+                    Text(parts, color = Color.White)
                 }
-                Phase.SAVING -> Text("اكتمل التنزيل، جارٍ الحفظ في التنزيلات…", color = Color.White)
-                Phase.DONE -> Text(state.message ?: "تم التنزيل بنجاح ✅", color = Emerald, fontWeight = FontWeight.Bold)
-                Phase.FAILED -> Text(state.message ?: "فشل التنزيل.", color = Color(0xFFFF7A7A))
-                Phase.CANCELLED -> Text(state.message ?: "أُلغي التنزيل.", color = Color(0xFFFFC46B))
+                Phase.SAVING -> Text("اكتمل التنزيل، جارٍ الحفظ في التنزيلات…", color = Color.White, modifier = Modifier.liveRegionPolite())
+                Phase.DONE -> Text(state.message ?: "تم التنزيل بنجاح ✅", color = Emerald, fontWeight = FontWeight.Bold, modifier = Modifier.liveRegionPolite())
+                Phase.FAILED -> Text(state.message ?: "فشل التنزيل.", color = Color(0xFFFF7A7A), modifier = Modifier.liveRegionPolite())
+                Phase.CANCELLED -> Text(state.message ?: "أُلغي التنزيل.", color = Color(0xFFFFC46B), modifier = Modifier.liveRegionPolite())
                 Phase.IDLE -> Unit
             }
             state.savedTo?.let {
