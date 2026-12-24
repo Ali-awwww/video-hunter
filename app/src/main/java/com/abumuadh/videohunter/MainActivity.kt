@@ -1179,7 +1179,9 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
             )
             Spacer(Modifier.height(12.dp))
             errorMessage?.let { message ->
-                Text(message, color = Color(0xFFFFB4AB), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                // عيب كونان 2604: سبب فشل التشغيل منطقة حية مهذبة
+                // فيُعلنه TalkBack فور ظهوره دون المرور على النص.
+                Text(message, color = Color(0xFFFFB4AB), fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.liveRegionPolite())
                 Spacer(Modifier.height(8.dp))
                 Button(
                     onClick = onBack,
