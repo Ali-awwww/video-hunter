@@ -1268,13 +1268,14 @@ fun extractUrlFromText(text: String): String? {
         '،', '؛', '؟', '۔',
         '"', '\'', '`', '«', '»', '‹', '›', '“', '”', '‘', '’',
     )
-    // Markdown emphasis wrappers (**bold**, _italic_, ~~strike~~) shared
-    // around a link: only as many trailing marks come off as a matching
-    // wrapper immediately before the scheme in the original text allows.
-    // A bare link may legitimately end in '_' or '~' (a YouTube id, an
-    // Instagram name), so those marks are never stripped on their own;
-    // and **...abc_** keeps its legitimate '_' — the wrapper accounts
-    // for the two '*' only.
+    // Markdown emphasis wrappers (**bold**, *italic*, _italic_, ~~strike~~)
+    // shared around a link: only as many trailing marks come off as a
+    // matching wrapper immediately before the scheme in the original text
+    // allows. A bare link may legitimately end in '*', '_' or '~' (a
+    // YouTube id, an Instagram name), so those marks are never stripped
+    // on their own; and **...abc_** keeps its legitimate '_' — the
+    // wrapper accounts for the two '*' only. A single '*' is the standard
+    // italic wrapper just like '_', so it earns the same allowance.
     val markdownAllowance = mutableMapOf<Char, Int>()
     var prefixEnd = match.range.first
     while (prefixEnd > 0) {
@@ -1284,8 +1285,7 @@ fun extractUrlFromText(text: String): String? {
         while (runStart > 0 && text[runStart - 1] == mark) runStart--
         val run = prefixEnd - runStart
         val allowance = when (mark) {
-            '*' -> if (run >= 2) run else 0
-            '_' -> run
+            '*', '_' -> run
             else -> if (run >= 2) run else 0
         }
         if (allowance == 0) break

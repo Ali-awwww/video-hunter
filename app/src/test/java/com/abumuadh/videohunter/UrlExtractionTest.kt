@@ -145,6 +145,28 @@ class UrlExtractionTest {
         assertNull(validateUrl(extractUrlFromText("https://youtu.be/abc123_")!!))
     }
 
+    @Test fun singleStarItalicAroundLink() {
+        // Regression (كونان المراجع، HhBsD4BeVrT6WnFzNwEv): a single '*'
+        // earned no allowance, so the standard italic wrapper *url* kept
+        // its closing star, and *_url_* stopped at the single star and
+        // kept '_*' too. A single star before the scheme now counts like
+        // the '_' italic wrapper.
+        assertEquals("https://youtu.be/abc", extractUrlFromText("*https://youtu.be/abc*"))
+        assertEquals("https://youtu.be/abc", extractUrlFromText("*_https://youtu.be/abc_*"))
+        assertEquals(
+            "https://youtu.be/abc",
+            extractUrlFromText("شاهد *https://youtu.be/abc* الآن"),
+        )
+        // No wrapper, no stripping: a bare link ending in '*' stays as is,
+        // and *...abc** keeps its legitimate trailing '*'.
+        assertEquals(
+            "https://youtu.be/abc*",
+            extractUrlFromText("https://youtu.be/abc*"),
+        )
+        assertEquals("https://youtu.be/abc*", extractUrlFromText("*https://youtu.be/abc**"))
+        assertNull(validateUrl(extractUrlFromText("*https://youtu.be/abc*")!!))
+    }
+
     @Test fun noLinkReturnsNull() {
         assertNull(extractUrlFromText("لا يوجد رابط هنا"))
         assertNull(extractUrlFromText(""))
