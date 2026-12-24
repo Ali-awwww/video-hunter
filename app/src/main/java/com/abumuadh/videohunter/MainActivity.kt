@@ -346,8 +346,10 @@ class DownloadViewModel(
         // validateUrl so its specific message is preserved.
         val raw = url.trim()
         val extracted = extractUrlFromText(raw)
-        val clean = extracted ?: if ("://" in raw) raw else ""
-        if (extracted != null && extracted != url) url = extracted
+        // http links are upgraded to https before validation, probing and
+        // download (see upgradeToHttps); the field shows the upgraded link.
+        val clean = upgradeToHttps(extracted ?: if ("://" in raw) raw else "")
+        if (extracted != null && clean != url) url = clean
         val error = validateUrl(clean)
         if (error != null) {
             state = DownloadUiState(phase = Phase.FAILED, message = error)
@@ -1326,17 +1328,58 @@ fun extractUrlFromText(text: String): String? {
 private const val LOCAL_URL_ERROR = "روابط الشبكة المحلية غير مدعومة."
 private const val REDIRECT_TIMEOUT_ERROR = "تعذّر التحقق من الرابط، حاول مجددًا."
 private const val INVALID_URL_ERROR = "هذا الرابط غير صالح، تأكد منه وحاول مجددًا."
+private const val HTTP_URL_ERROR = "يقبل التطبيق روابط https فقط."
+
+/**
+ * Upgrades an http link to https, preserving host, path, query and any
+ * non-default port (an explicit :80 is dropped: it is http's default and
+ * would point https at the plain port). Anything else is returned as-is
+ * so [validateUrl] gives its specific message.
+ *
+ * Why upgrade instead of probing http: cleartext is blocked by default
+ * (no usesCleartextTraffic, targetSdk 35), so the redirect probe of an
+ * http URL threw UnknownServiceException before any request and the
+ * chain check treated that as no error — a public http link could
+ * redirect into the LAN and yt-dlp, whose own sockets ignore the
+ * cleartext policy, followed it unchecked. Upgrading before the probe
+ * and the download means every hop the probe sees is https; a redirect
+ * back down to http is then refused by [validateUrl] instead of being
+ * followed unprobed.
+ */
+internal fun upgradeToHttps(url: String): String {
+    val schemeEnd = url.indexOf("://")
+    if (schemeEnd <= 0 || !url.substring(0, schemeEnd).equals("http", ignoreCase = true)) {
+        return url
+    }
+    val rest = url.substring(schemeEnd + 3)
+    val authorityEnd = rest.indexOfFirst { it == '/' || it == '?' || it == '#' }
+        .let { if (it < 0) rest.length else it }
+    val authority = rest.substring(0, authorityEnd)
+    val hostPortStart = authority.lastIndexOf('@') + 1
+    val hostPort = authority.substring(hostPortStart)
+    // Drop an explicit default http port (:80, :080, …) from the host
+    // part only, never from userinfo.
+    val stripped = hostPort.replace(Regex(""":0*80$"""), "")
+    return "https://" + authority.substring(0, hostPortStart) + stripped +
+        rest.substring(authorityEnd)
+}
 
 /** Returns an Arabic error message, or null when the URL is acceptable. */
 fun validateUrl(url: String): String? {
     if (url.isBlank()) return "الصق رابط الفيديو أولًا."
     val uri = runCatching { URI(url) }.getOrNull() ?: return INVALID_URL_ERROR
-    if (uri.scheme?.lowercase() !in listOf("http", "https")) {
-        return "يقبل التطبيق روابط http وhttps فقط."
+    val scheme = uri.scheme?.lowercase()
+    if (scheme !in listOf("http", "https")) {
+        return HTTP_URL_ERROR
     }
     val host = extractHost(uri) ?: return INVALID_URL_ERROR
     if (!hasValidPort(uri)) return INVALID_URL_ERROR
     if (isLocalHost(host)) return LOCAL_URL_ERROR
+    // http itself is refused here: entry points upgrade it to https
+    // first (upgradeToHttps), so an http URL reaching validation is a
+    // redirect downgrade the probe cannot check under the cleartext
+    // policy — refuse it rather than let yt-dlp follow it unchecked.
+    if (scheme == "http") return HTTP_URL_ERROR
     return null
 }
 
@@ -1530,7 +1573,11 @@ internal fun isNonPublicIpv6(host: String): Boolean {
  * error when any hop lands on, or resolves to, a non-public address.
  * Best effort: a hop that cannot be probed at all (offline, probe
  * refused) does not block the download, it just leaves that hop to
- * yt-dlp as before. The overall deadline is different: a chain too slow
+ * yt-dlp as before. The caller hands in an https URL (http is upgraded
+ * first, see [upgradeToHttps]) and every redirect hop is re-validated,
+ * so a downgrade back to http — which the probe could not check at all
+ * under the cleartext policy — is refused instead of passed through.
+ * The overall deadline is different: a chain too slow
  * to verify within it is refused (fail-closed), because letting yt-dlp
  * follow the unverified remainder is exactly the local-network hole
  * this check exists to close.
@@ -2948,9 +2995,13 @@ class DownloadController(
             emit(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
             return
         }
-        // 0) Re-validate here (not only in the UI) and check where the URL
-        //    redirects before yt-dlp follows it into the local network.
-        val urlError = validateUrl(url) ?: runCatching { redirectChecker(url) { cancelled } }.getOrNull()
+        // 0) Upgrade http to https here too (not only in the UI), so the
+        //    probe and yt-dlp only ever see https; then re-validate and
+        //    check where the URL redirects before yt-dlp follows it into
+        //    the local network.
+        val effectiveUrl = upgradeToHttps(url)
+        val urlError = validateUrl(effectiveUrl)
+            ?: runCatching { redirectChecker(effectiveUrl) { cancelled } }.getOrNull()
         if (cancelled) {
             emit(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
             return
@@ -2974,7 +3025,7 @@ class DownloadController(
             return
         }
         var meta: VideoMeta? = null
-        runCatching { engine.fetchInfo(url, id) }
+        runCatching { engine.fetchInfo(effectiveUrl, id) }
             .onSuccess {
                 meta = it
                 if (it != null) {
@@ -3044,7 +3095,7 @@ class DownloadController(
                 emit(state.copy(phase = Phase.CANCELLED, message = "أُلغي التنزيل."))
                 return
             }
-            engine.download(url, id, workDir, chosen.selector) { progress, etaSeconds, speed, line ->
+            engine.download(effectiveUrl, id, workDir, chosen.selector) { progress, etaSeconds, speed, line ->
                 if (cancelled) {
                     // The cancel arrived before the engine registered
                     // its process, so the destroy at press time hit

@@ -71,23 +71,23 @@ class UrlValidationTest {
         assertNotNull(validateUrl("http://[3fff:fff::1]/v.mp4")) // documentation edge
         // Classified by the embedded address, not refused wholesale:
         // ::ffff:0:808:808 embeds the public 8.8.8.8.
-        assertNull(validateUrl("http://[::ffff:0:808:808]/v.mp4"))
+        assertNull(validateUrl("https://[::ffff:0:808:808]/v.mp4"))
         assertNull(validateUrl("https://[2606:4700:4700::1111]/v.mp4"))
     }
 
     @Test fun acceptsPublicAddresses() {
-        assertNull(validateUrl("http://8.8.8.8/v.mp4"))
-        assertNull(validateUrl("http://172.32.0.1/v.mp4")) // just outside 172.16/12
-        assertNull(validateUrl("http://192.169.1.1/v.mp4"))
+        assertNull(validateUrl("https://8.8.8.8/v.mp4"))
+        assertNull(validateUrl("https://172.32.0.1/v.mp4")) // just outside 172.16/12
+        assertNull(validateUrl("https://192.169.1.1/v.mp4"))
         assertNull(validateUrl("https://[2606:4700:4700::1111]/v.mp4"))
         // Alternate spellings of a public address stay public.
-        assertNull(validateUrl("http://0x08080808/v.mp4"))
-        assertNull(validateUrl("http://010.010.010.010/v.mp4")) // octal 8.8.8.8
-        assertNull(validateUrl("http://[2002:0808:0808::]/v.mp4")) // 6to4 of 8.8.8.8
+        assertNull(validateUrl("https://0x08080808/v.mp4"))
+        assertNull(validateUrl("https://010.010.010.010/v.mp4")) // octal 8.8.8.8
+        assertNull(validateUrl("https://[2002:0808:0808::]/v.mp4")) // 6to4 of 8.8.8.8
         assertNull(validateUrl("https://www.youtube.com./watch?v=abc")) // trailing dot
         // Legitimate public hosts Java leaves unparsed must not be refused.
         assertNull(validateUrl("https://مثال.com/v.mp4")) // IDN
-        assertNull(validateUrl("http://my_host.example.com/v.mp4")) // underscore
+        assertNull(validateUrl("https://my_host.example.com/v.mp4")) // underscore
         assertNull(validateUrl("https://user:pass@www.youtube.com/watch?v=abc"))
     }
 
@@ -116,7 +116,7 @@ class UrlValidationTest {
         assertNull(validateUrl("https://example.com:1/x"))
         assertNull(validateUrl("https://example.com:65535/x"))
         assertNull(validateUrl("https://مثال.com:8443/v.mp4")) // IDN + port
-        assertNull(validateUrl("http://my_host.example.com:8080/v.mp4")) // underscore + port
+        assertNull(validateUrl("https://my_host.example.com:8080/v.mp4")) // underscore + port
         assertNull(validateUrl("https://user:pass@example.com:8443/x"))
         assertNull(validateUrl("https://[2606:4700:4700::1111]:8443/x"))
         assertNull(validateUrl("https://example.com/x")) // no port at all
@@ -157,6 +157,68 @@ class UrlValidationTest {
             302 to "https://example.com/v"
         })
     }
+    /**
+     * Regression (كونان المراجع, مهمة 2587): validateUrl accepted http,
+     * but cleartext is blocked by default (no usesCleartextTraffic,
+     * targetSdk 35), so the redirect probe threw before any request and
+     * the chain check treated that as no error — a public http link
+     * redirecting into the LAN passed with no hop checked, and yt-dlp
+     * (own sockets, no cleartext policy) followed it. http is now
+     * upgraded to https before validation/probe/download, and an http
+     * hop inside a chain is refused. An ordinary https link still passes.
+     */
+    @Test fun httpUpgradedToHttpsAndHttpChainToLocalRejected() {
+        // Upgrade preserves host/path/query and non-default ports, drops
+        // an explicit :80, is case-insensitive, and leaves https and
+        // other schemes untouched for validateUrl's own message.
+        assertEquals(
+            "https://www.youtube.com/watch?v=abc",
+            upgradeToHttps("http://www.youtube.com/watch?v=abc"),
+        )
+        assertEquals("https://example.com/v", upgradeToHttps("Http://example.com:80/v"))
+        assertEquals(
+            "https://example.com:8080/v",
+            upgradeToHttps("http://example.com:8080/v"),
+        )
+        assertEquals(
+            "https://user:pass@example.com/v",
+            upgradeToHttps("http://user:pass@example.com:80/v"),
+        )
+        assertEquals("https://example.com/v", upgradeToHttps("https://example.com/v"))
+        assertEquals("ftp://example.com/v", upgradeToHttps("ftp://example.com/v"))
+        // http reaching validation un-upgraded (a redirect downgrade) is
+        // refused; the same link upgraded is accepted.
+        assertNotNull(validateUrl("http://example.com/v"))
+        assertNull(validateUrl(upgradeToHttps("http://example.com/v")))
+        // A public http link whose chain ends at a local address is
+        // refused, and the probe is never handed an http URL.
+        val noDns: (String) -> List<ByteArray> = { emptyList() }
+        val probed = mutableListOf<String>()
+        val toLocal = checkRedirectChain(
+            upgradeToHttps("http://example.com/v"), resolve = noDns,
+        ) { url ->
+            probed += url
+            if (url == "https://example.com/v") 302 to "http://192.168.1.1/admin"
+            else 200 to null
+        }
+        assertNotNull(toLocal)
+        assertTrue(probed.isNotEmpty() && probed.all { it.startsWith("https://") })
+        // A downgrade to a public http hop is refused too: that hop
+        // could not be probed under the cleartext policy.
+        assertNotNull(checkRedirectChain("https://example.com/v", resolve = noDns) { url ->
+            if (url == "https://example.com/v") 302 to "http://cdn.example.net/v.mp4"
+            else 200 to null
+        })
+        // An ordinary https link, and an upgraded http link whose chain
+        // stays on https, both pass.
+        assertNull(checkRedirectChain("https://example.com/v", resolve = noDns) { url ->
+            if (url == "https://example.com/v") 302 to "/watch?v=1" else 200 to null
+        })
+        assertNull(checkRedirectChain(
+            upgradeToHttps("http://example.com/v"), resolve = noDns,
+        ) { 200 to null })
+    }
+
     /**
      * Regression (كونان المراجع): a hostile server told the probe apart
      * from yt-dlp — HEAD, a User-Agent naming the app, or a Range header

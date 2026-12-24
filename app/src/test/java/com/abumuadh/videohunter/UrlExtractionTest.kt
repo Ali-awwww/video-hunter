@@ -81,9 +81,10 @@ class UrlExtractionTest {
             "Http://youtu.be/abc123",
             extractUrlFromText("جرّب هذا الرابط Http://youtu.be/abc123، ثم شاركه"),
         )
-        // The extracted link must pass validation as-is.
+        // The extracted link must pass validation: https as-is, http
+        // after the https upgrade entry points apply (مهمة 2587).
         assertNull(validateUrl(extractUrlFromText("شاهد HTTPS://youtu.be/abc123 الآن")!!))
-        assertNull(validateUrl(extractUrlFromText("الصق Http://youtu.be/abc123 هنا")!!))
+        assertNull(validateUrl(upgradeToHttps(extractUrlFromText("الصق Http://youtu.be/abc123 هنا")!!)))
     }
 
     @Test fun markdownEmphasisAroundLink() {

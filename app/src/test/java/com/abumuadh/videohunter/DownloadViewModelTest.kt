@@ -116,6 +116,26 @@ class DownloadViewModelTest {
         awaitPhase(vm, Phase.CANCELLED)
     }
 
+    /**
+     * Regression (كونان المراجع, مهمة 2587): an http link used to reach
+     * the probe and yt-dlp as http, where the cleartext policy killed
+     * the probe before any hop was checked. It is now upgraded to https
+     * at entry, so the field and the engine only ever see https.
+     */
+    @Test
+    fun httpLinkUpgradedToHttpsBeforeEngine() {
+        val engine = BlockingEngine()
+        val vm = DownloadViewModel(SavedStateHandle())
+        vm.attachEngine(engine)
+        vm.url = "http://www.youtube.com/watch?v=abc"
+        vm.start()
+        assertTrue(engine.fetchStarted.await(10, TimeUnit.SECONDS))
+        assertEquals("https://www.youtube.com/watch?v=abc", engine.lastFetchUrl)
+        assertEquals("https://www.youtube.com/watch?v=abc", vm.url)
+        vm.cancel()
+        awaitPhase(vm, Phase.CANCELLED)
+    }
+
     @Test
     fun textWithoutLinkKeepsEmptyMessage() {
         val engine = BlockingEngine()
