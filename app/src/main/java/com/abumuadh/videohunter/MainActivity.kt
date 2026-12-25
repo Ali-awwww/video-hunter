@@ -2621,7 +2621,7 @@ internal class DownloadProgressAggregator(
     private val audioOnly: Boolean = false,
     private val secondFilePossible: Boolean = false,
 ) {
-    data class Update(val progress: Float, val stage: DownloadStage)
+    data class Update(val progress: Float, val stage: DownloadStage, val etaSec: Long = -1)
 
     /** Files that may still appear, including a merely possible second. */
     private val maxFiles = if (secondFilePossible) maxOf(expectedFiles, 2) else expectedFiles
@@ -2633,13 +2633,16 @@ internal class DownloadProgressAggregator(
     private val fileDownloaded = mutableMapOf<Int, Double>()
     private var peak = 0f
     private var merging = false
+    private var lastEtaSec = -1L
+    private var lastSpeedBytes: Double? = null
 
     fun initialStage(): DownloadStage = stage()
 
-    fun onCallback(rawProgress: Float, line: String): Update {
+    fun onCallback(rawProgress: Float, line: String, etaSeconds: Long = -1): Update {
         if (line.contains("[Merger]") || line.contains("Merging formats")) {
             merging = true
             peak = maxOf(peak, 0.99f)
+            lastEtaSec = -1
             return Update(peak, DownloadStage.MERGING)
         }
         if (merging) return Update(peak, DownloadStage.MERGING)
@@ -2657,7 +2660,9 @@ internal class DownloadProgressAggregator(
             }
             lastDestination = destination
             lastRaw = 0f
-            return Update(peak, stage())
+            // No speed/ETA on a Destination line: keep the last total
+            // estimate instead of flickering «المتبقي» off at the seam.
+            return Update(peak, stage(), lastEtaSec)
         }
 
         val raw = rawProgress.coerceIn(0f, 1f)
@@ -2673,7 +2678,49 @@ internal class DownloadProgressAggregator(
             fileDownloaded[fileIndex] = total * raw
         }
         peak = maxOf(peak, compute()).coerceAtMost(0.99f)
-        return Update(peak, stage())
+        lastEtaSec = totalEtaSec(line, etaSeconds)
+        return Update(peak, stage(), lastEtaSec)
+    }
+
+    /**
+     * «المتبقي» for the whole download, not the current file alone
+     * (عيب كونان 2851): yt-dlp's etaSeconds covers only the file being
+     * fetched, so a video at 50% with ETA 00:10 displayed «المتبقي
+     * ٠:١٠» while half the video, the whole audio file and the merge
+     * were still ahead. Measure instead on the total remaining bytes
+     * of every file (same reserve model as [compute]) at the current
+     * speed parsed from the line; without a speed, derive it from the
+     * raw ETA and the current file's remaining bytes. When the total
+     * cannot be measured (no sizes reported) and another file may
+     * still come, hide the estimate (-1) rather than pass the current
+     * file's ETA off as the whole download's; on the last possible
+     * file the raw ETA already is the remaining download.
+     */
+    private fun totalEtaSec(line: String, etaSeconds: Long): Long {
+        val totals = byteTotals(reservePossibleSecond = true)
+        if (totals != null) {
+            val (total, downloaded) = totals
+            val remaining = (total - downloaded).coerceAtLeast(0.0)
+            // Lines without a speed (a file's 100% line) reuse the last
+            // measured speed, so the estimate survives the file seam
+            // instead of flickering off until the next file reports.
+            val speed = parseSpeedBytes(line)?.also { lastSpeedBytes = it }
+                ?: lastSpeedBytes ?: run {
+                val currentTotal = fileTotals[fileIndex]
+                val currentRemaining =
+                    if (currentTotal != null) currentTotal - (fileDownloaded[fileIndex] ?: 0.0) else 0.0
+                if (etaSeconds > 0 && currentRemaining > 0) currentRemaining / etaSeconds else null
+            }
+            if (speed != null && speed > 0) {
+                return kotlin.math.ceil(remaining / speed).toLong()
+            }
+            // Sizes known but no speed and no usable raw ETA: only the
+            // last file's raw ETA (if any) can be shown as-is below.
+            if (fileIndex < maxFiles - 1) return -1
+        } else if (fileIndex < maxFiles - 1) {
+            return -1
+        }
+        return etaSeconds
     }
 
     private fun completeCurrentFile() {
@@ -2692,86 +2739,112 @@ internal class DownloadProgressAggregator(
     }
 
     private fun compute(): Float {
-        val knownTotal = fileTotals.values.sum()
+        val totals = byteTotals(reservePossibleSecond = false)
+        if (totals != null) {
+            return (totals.second / totals.first).toFloat().coerceIn(0f, 0.99f)
+        }
         if (secondFilePossible && fileIndex == 0) {
             // No reservation for a second file that may not exist: this
             // file alone can reach the 99% cap. If a second file does
             // appear, the peak clamp keeps progress monotonic from here.
-            return if (knownTotal > 0) {
-                (fileDownloaded.values.sum() / knownTotal).toFloat().coerceIn(0f, 0.99f)
-            } else {
-                lastRaw.coerceIn(0f, 0.99f)
-            }
-        }
-        if (knownTotal > 0) {
-            var total = knownTotal
-            // Reserve an estimate for file(s) not seen yet (the audio
-            // track is roughly a tenth of the video) so the first file
-            // finishing does not read as the whole download finishing.
-            // "Seen" is by destination/file index, not by reported total:
-            // a first file that never reported its total has still been
-            // seen, so once the second file reports a total there is no
-            // unseen file left to reserve for (counting fileTotals.size
-            // held the bar at ~91% until the merge in that case).
-            val unseen = maxFiles - (fileIndex + 1)
-            if (unseen > 0) total += knownTotal * 0.10 * unseen
-            var downloaded = fileDownloaded.values.sum()
-            // A completed file that never reported its total (e.g. the
-            // video, when only the audio reports a size) must still be
-            // credited: without an estimate the denominator is the
-            // current file alone, compute() reads just its raw progress,
-            // and the peak clamp froze the bar at the first file's
-            // equal-weight peak (50%) through the whole first half of
-            // the second file. Estimate each such file at the average
-            // known file size and credit it in full, so the bar keeps
-            // moving through the second file instead.
-            val completedUnsized = (0 until fileIndex).count { it !in fileTotals }
-            if (completedUnsized > 0) {
-                val estimate = knownTotal / fileTotals.size * completedUnsized
-                total += estimate
-                downloaded += estimate
-            }
-            if (fileIndex !in fileTotals) {
-                // The current file has been seen (its Destination line
-                // arrived) but never reported its total — e.g. the audio
-                // track after a video file that did report. Without a
-                // reserve the denominator is the finished video alone and
-                // the numerator already complete, so the first audio line
-                // read 99% and the peak clamp held it there for the whole
-                // audio download. Reserve the same ~tenth estimate an
-                // unseen file gets, credited by this file's own raw
-                // progress, so the bar moves through the audio instead.
-                val estimate = knownTotal * 0.10
-                total += estimate
-                downloaded += estimate * lastRaw
-            }
-            return (downloaded / total).toFloat().coerceIn(0f, 0.99f)
+            return lastRaw.coerceIn(0f, 0.99f)
         }
         // No sizes reported: equal weight per file.
         return ((fileIndex + lastRaw) / maxFiles).coerceIn(0f, 0.99f)
+    }
+
+    /**
+     * (total bytes, downloaded bytes) across every file, or null when
+     * no size has been reported. The progress bar reserves nothing
+     * for a merely possible second file, but the ETA must: showing
+     * the current file's remaining time as the whole download's is
+     * exactly the defect being fixed, so [reservePossibleSecond]
+     * adds the same ~tenth estimate a certain unseen file gets.
+     */
+    private fun byteTotals(reservePossibleSecond: Boolean): Pair<Double, Double>? {
+        val knownTotal = fileTotals.values.sum()
+        if (knownTotal <= 0) return null
+        if (secondFilePossible && fileIndex == 0) {
+            val total = if (reservePossibleSecond) knownTotal * 1.10 else knownTotal
+            return total to fileDownloaded.values.sum()
+        }
+        var total = knownTotal
+        // Reserve an estimate for file(s) not seen yet (the audio
+        // track is roughly a tenth of the video) so the first file
+        // finishing does not read as the whole download finishing.
+        // "Seen" is by destination/file index, not by reported total:
+        // a first file that never reported its total has still been
+        // seen, so once the second file reports a total there is no
+        // unseen file left to reserve for (counting fileTotals.size
+        // held the bar at ~91% until the merge in that case).
+        val unseen = maxFiles - (fileIndex + 1)
+        if (unseen > 0) total += knownTotal * 0.10 * unseen
+        var downloaded = fileDownloaded.values.sum()
+        // A completed file that never reported its total (e.g. the
+        // video, when only the audio reports a size) must still be
+        // credited: without an estimate the denominator is the
+        // current file alone, compute() reads just its raw progress,
+        // and the peak clamp froze the bar at the first file's
+        // equal-weight peak (50%) through the whole first half of
+        // the second file. Estimate each such file at the average
+        // known file size and credit it in full, so the bar keeps
+        // moving through the second file instead.
+        val completedUnsized = (0 until fileIndex).count { it !in fileTotals }
+        if (completedUnsized > 0) {
+            val estimate = knownTotal / fileTotals.size * completedUnsized
+            total += estimate
+            downloaded += estimate
+        }
+        if (fileIndex !in fileTotals) {
+            // The current file has been seen (its Destination line
+            // arrived) but never reported its total — e.g. the audio
+            // track after a video file that did report. Without a
+            // reserve the denominator is the finished video alone and
+            // the numerator already complete, so the first audio line
+            // read 99% and the peak clamp held it there for the whole
+            // audio download. Reserve the same ~tenth estimate an
+            // unseen file gets, credited by this file's own raw
+            // progress, so the bar moves through the audio instead.
+            val estimate = knownTotal * 0.10
+            total += estimate
+            downloaded += estimate * lastRaw
+        }
+        return total to downloaded
     }
 
     companion object {
         private val DESTINATION_REGEX = Regex("""Destination:\s*(.+)$""")
         private val TOTAL_REGEX = Regex("""of\s+~?\s*([\d.]+)\s*([KMGT]?i?B)\b""")
 
+        private val SPEED_REGEX = Regex("""at\s+([\d.]+)\s*([KMGT]?i?B)/s\b""")
+
+        private fun unitMultiplier(unit: String): Double? = when (unit) {
+            "B" -> 1.0
+            "KiB" -> 1024.0
+            "MiB" -> 1024.0 * 1024
+            "GiB" -> 1024.0 * 1024 * 1024
+            "TiB" -> 1024.0 * 1024 * 1024 * 1024
+            "KB" -> 1e3
+            "MB" -> 1e6
+            "GB" -> 1e9
+            "TB" -> 1e12
+            else -> null
+        }
+
         /** Total size from a yt-dlp progress line, e.g. "45.0% of 10.00MiB". */
         internal fun parseTotalBytes(line: String): Double? {
             val match = TOTAL_REGEX.find(line) ?: return null
             val value = match.groupValues[1].toDoubleOrNull() ?: return null
-            val multiplier = when (match.groupValues[2]) {
-                "B" -> 1.0
-                "KiB" -> 1024.0
-                "MiB" -> 1024.0 * 1024
-                "GiB" -> 1024.0 * 1024 * 1024
-                "TiB" -> 1024.0 * 1024 * 1024 * 1024
-                "KB" -> 1e3
-                "MB" -> 1e6
-                "GB" -> 1e9
-                "TB" -> 1e12
-                else -> return null
-            }
+            val multiplier = unitMultiplier(match.groupValues[2]) ?: return null
             return value * multiplier
+        }
+
+        /** Speed in bytes/sec from a yt-dlp line, e.g. "at 5.00MiB/s". */
+        internal fun parseSpeedBytes(line: String): Double? {
+            val match = SPEED_REGEX.find(line) ?: return null
+            val value = match.groupValues[1].toDoubleOrNull() ?: return null
+            val multiplier = unitMultiplier(match.groupValues[2]) ?: return null
+            return (value * multiplier).takeIf { it > 0 }
         }
     }
 }
@@ -3145,12 +3218,16 @@ class DownloadController(
                     engine.cancel(id)
                     return@download
                 }
-                val update = progressAggregator.onCallback(progress, line)
+                val update = progressAggregator.onCallback(progress, line, etaSeconds)
                 state = state.copy(
                     phase = Phase.DOWNLOADING,
                     progress = update.progress,
                     stage = update.stage,
-                    etaSec = if (update.stage == DownloadStage.MERGING) -1 else etaSeconds,
+                    // Total remaining time from the aggregator (all
+                    // files' remaining bytes at the current speed),
+                    // never yt-dlp's current-file ETA shown as the
+                    // whole download's «المتبقي» (عيب كونان 2851).
+                    etaSec = if (update.stage == DownloadStage.MERGING) -1 else update.etaSec,
                     speed = if (update.stage == DownloadStage.MERGING) null else speed ?: state.speed,
                 )
                 emit(state)
