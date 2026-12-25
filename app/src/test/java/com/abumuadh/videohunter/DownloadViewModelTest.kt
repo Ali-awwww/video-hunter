@@ -136,6 +136,34 @@ class DownloadViewModelTest {
         awaitPhase(vm, Phase.CANCELLED)
     }
 
+    /**
+     * Regression (كونان المراجع, مهمة 2865): a non-http(s) scheme
+     * surrounded by text («شاهد هذا ftp://example.com/v») showed
+     * «هذا الرابط غير صالح» because start() passed the whole text to
+     * validateUrl and URI threw on the spaces. The scheme token alone
+     * must reach validation so the https-only message shows; a bare
+     * ftp link keeps the same message.
+     */
+    @Test
+    fun textAroundFtpLinkGivesHttpsOnlyMessage() {
+        val engine = BlockingEngine()
+        val vm = DownloadViewModel(SavedStateHandle())
+        vm.attachEngine(engine)
+        vm.url = "شاهد هذا ftp://example.com/v"
+        vm.start()
+        assertEquals(Phase.FAILED, vm.state.phase)
+        assertEquals("يقبل التطبيق روابط https فقط.", vm.state.message)
+        assertEquals(0, engine.fetchCount.get())
+
+        val bare = DownloadViewModel(SavedStateHandle())
+        bare.attachEngine(engine)
+        bare.url = "ftp://example.com/v"
+        bare.start()
+        assertEquals(Phase.FAILED, bare.state.phase)
+        assertEquals("يقبل التطبيق روابط https فقط.", bare.state.message)
+        assertEquals(0, engine.fetchCount.get())
+    }
+
     @Test
     fun textWithoutLinkKeepsEmptyMessage() {
         val engine = BlockingEngine()

@@ -348,7 +348,11 @@ class DownloadViewModel(
         val extracted = extractUrlFromText(raw)
         // http links are upgraded to https before validation, probing and
         // download (see upgradeToHttps); the field shows the upgraded link.
-        val clean = upgradeToHttps(extracted ?: if ("://" in raw) raw else "")
+        // A non-http(s) scheme surrounded by text («شاهد هذا ftp://…») must
+        // reach validateUrl as the link alone: passing the whole text made
+        // URI throw on the spaces and showed «هذا الرابط غير صالح» instead
+        // of the https-only message.
+        val clean = upgradeToHttps(extracted ?: extractAnySchemeUrl(raw) ?: "")
         if (extracted != null && clean != url) url = clean
         val error = validateUrl(clean)
         if (error != null) {
@@ -1333,6 +1337,23 @@ fun extractUrlFromText(text: String): String? {
         url = url.dropLast(1)
     }
     return url.ifBlank { null }
+}
+
+/**
+ * Extracts the first scheme://… token of any scheme from surrounding
+ * text, trimming trailing sentence punctuation. Used only when no
+ * http(s) link was found, so [validateUrl] can refuse a non-http(s)
+ * scheme with its specific message instead of choking on the spaces
+ * of the surrounding text.
+ */
+internal fun extractAnySchemeUrl(text: String): String? {
+    val match = Regex("""[A-Za-z][A-Za-z0-9+.\-]*://\S+""").find(text) ?: return null
+    return match.value.trimEnd(
+        '.', ',', ';', ':', '!', '?', '…',
+        '،', '؛', '؟', '۔',
+        '"', '\'', '`', '«', '»', '‹', '›', '“', '”', '‘', '’',
+        ')', ']', '}', '>',
+    ).ifBlank { null }
 }
 
 private const val LOCAL_URL_ERROR = "روابط الشبكة المحلية غير مدعومة."
