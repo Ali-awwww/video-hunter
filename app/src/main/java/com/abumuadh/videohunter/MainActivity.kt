@@ -3326,6 +3326,13 @@ internal fun friendlyError(e: Exception): String {
         "unavailable" in noUrls || "not available" in noUrls || "removed" in noUrls ||
             Regex("""http error 404(?![0-9a-z])""").containsMatchIn(noUrls) ->
             "الفيديو غير متاح: قد يكون محذوفًا أو مقيدًا في بلدك."
+        // Before the network branch: yt-dlp prefixes these with the generic
+        // "Unable to download", but HTTP 403/429 mean the connection worked
+        // and the platform refused or rate-limited the request. Like 404,
+        // the codes count only as an HTTP status, never inside an id/URL.
+        Regex("""http error (403|429)(?![0-9a-z])""").containsMatchIn(noUrls) ||
+            "too many requests" in noUrls ->
+            "رفضت المنصة الطلب أو حدّت عدد الطلبات مؤقتًا. انتظر قليلًا ثم حاول مجددًا لاحقًا."
         "unable to download" in noUrls || "network" in noUrls || "timed out" in noUrls ||
             "connection" in noUrls || "name resolution" in noUrls ->
             "تعذّر الاتصال بالمنصة. تحقق من الإنترنت وحاول مجددًا."

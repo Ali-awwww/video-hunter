@@ -51,7 +51,10 @@ class FriendlyErrorTest {
         val byId = friendlyError(
             Exception("ERROR: [youtube] x404abc1234: Unable to download webpage: HTTP Error 403")
         )
-        assertTrue(byId.contains("تعذّر الاتصال"))
+        // 404 inside the id is not a status; the real status is 403, a
+        // platform refusal, not "video unavailable" nor a connection error.
+        assertTrue(byId.contains("رفضت المنصة الطلب"))
+        assertFalse(byId.contains("تعذّر الاتصال"))
         assertFalse(byId.contains("محذوفًا"))
         val byUrl = friendlyError(
             Exception("ERROR: Unable to download https://example.com/v/4040: Connection timed out")
@@ -70,6 +73,37 @@ class FriendlyErrorTest {
             Exception("ERROR: Unable to download webpage: HTTP Error 4040")
         )
         assertFalse(longer.contains("محذوفًا"))
+    }
+
+    @Test fun http403And429ArePlatformRefusalNotConnectionError() {
+        // Konan 2760: yt-dlp's generic "Unable to download" prefix used to
+        // send 403/429 to the network branch ("check your internet") even
+        // though the connection worked and the platform refused/limited.
+        for (text in listOf(
+            "ERROR: Unable to download webpage: HTTP Error 403: Forbidden",
+            "ERROR: Unable to download webpage: HTTP Error 429: Too Many Requests",
+            "ERROR: [youtube] abc: HTTP Error 429"
+        )) {
+            val msg = friendlyError(Exception(text))
+            assertTrue(text, msg.contains("رفضت المنصة الطلب أو حدّت عدد الطلبات"))
+            assertTrue(text, msg.contains("انتظر قليلًا"))
+            assertFalse(text, msg.contains("تعذّر الاتصال"))
+            assertFalse(text, msg.contains("تحقق من الإنترنت"))
+        }
+        // A longer status-like number is not 403/429 either.
+        assertFalse(
+            friendlyError(Exception("ERROR: Unable to download webpage: HTTP Error 4030"))
+                .contains("رفضت المنصة الطلب")
+        )
+        // A real connection failure and a real 404 keep their messages.
+        assertTrue(
+            friendlyError(Exception("ERROR: Unable to download webpage: Connection timed out"))
+                .contains("تعذّر الاتصال بالمنصة. تحقق من الإنترنت")
+        )
+        assertTrue(
+            friendlyError(Exception("ERROR: Unable to download webpage: HTTP Error 404: Not Found"))
+                .contains("الفيديو غير متاح")
+        )
     }
 
     @Test fun ageRestrictedAndAgeGatePhrasesAreAgeRestricted() {
