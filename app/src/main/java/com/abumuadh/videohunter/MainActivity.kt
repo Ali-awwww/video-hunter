@@ -430,7 +430,15 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
     // The MediaStore query and fallback listFiles run on IO so entering
     // the screen or tapping refresh never freezes the UI, however many
     // downloads exist. One refresh at a time; the button shows it.
-    fun refreshLibrary() {
+    fun refreshLibrary(manual: Boolean = false) {
+        // A manual refresh is the user following the delete-failure
+        // message's own instruction («حدّث القائمة وحاول مجددًا»), so
+        // starting one clears that message instead of leaving it under
+        // the refreshed list asking for another refresh. Automatic
+        // refreshes (entry, DONE, post-delete) keep it: the post-delete
+        // refresh runs right after a failed delete sets the message and
+        // must not erase it before the user ever sees it.
+        deleteError = deleteErrorAfterLibraryRefresh(deleteError, manual)
         // A request during a running query (download DONE, post-delete)
         // must not be dropped: the gate marks it pending and the running
         // refresh re-queries once after finishing, so a just-saved video
@@ -599,7 +607,7 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
         Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
             Text("فيديوهاتي المنزّلة", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
             OutlinedButton(
-                onClick = { refreshLibrary() },
+                onClick = { refreshLibrary(manual = true) },
                 enabled = !libraryLoading,
                 shape = RoundedCornerShape(12.dp),
             ) { Text(if (libraryLoading) "جارٍ التحديث…" else "تحديث") }
@@ -619,7 +627,7 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
                 )
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(
-                    onClick = { refreshLibrary() },
+                    onClick = { refreshLibrary(manual = true) },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.semantics { contentDescription = "إعادة محاولة تحميل المكتبة" },
                 ) { Text("إعادة المحاولة") }
@@ -635,7 +643,7 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
                 )
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(
-                    onClick = { refreshLibrary() },
+                    onClick = { refreshLibrary(manual = true) },
                     enabled = !libraryLoading,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.semantics { contentDescription = "إعادة محاولة تحميل المكتبة" },
@@ -2508,6 +2516,19 @@ fun applyDeleteOutcome(
     deleted: Boolean,
 ): List<DownloadedVideo> =
     if (deleted) downloads.filter { it.uri != video.uri } else downloads
+
+/**
+ * Delete-failure message after a library refresh starts. A manual
+ * refresh (the «تحديث» / «إعادة المحاولة» buttons) clears it: the
+ * message itself told the user to refresh and retry, so keeping it
+ * under the refreshed list — even when the row is gone — would ask
+ * for the refresh they just did. Automatic refreshes (first mount,
+ * download DONE, and the one right after a delete completes) keep
+ * it, or a failed delete's message would vanish in the same breath
+ * it was set. Before any refresh the message stays. Pure for tests.
+ */
+fun deleteErrorAfterLibraryRefresh(current: String?, manual: Boolean): String? =
+    if (manual) null else current
 
 /**
  * Download state after a library delete completes. Only a successful
