@@ -172,6 +172,24 @@ class FriendlyErrorTest {
         )
     }
 
+    @Test fun fullStorageTellsUserToFreeSpace() {
+        // Regression (Konan 2937): a full phone showed generic
+        // «فشل التنزيل» with English detail. Both the yt-dlp wording
+        // and the save-path IOException must say to free space.
+        val ytdlp = friendlyError(
+            Exception("ERROR: Unable to download video data: [Errno 28] No space left on device")
+        )
+        assertTrue(ytdlp.contains("التخزين ممتلئ، حرّر مساحة"))
+        val save = friendlyError(java.io.IOException("No space left on device"))
+        assertTrue(save.contains("التخزين ممتلئ، حرّر مساحة"))
+        // A bare 28 inside an id/URL of a network error is not Errno 28.
+        val network = friendlyError(
+            Exception("ERROR: Unable to download webpage: https://example.com/v28x connection reset")
+        )
+        assertFalse(network.contains("التخزين ممتلئ"))
+        assertTrue(network.contains("تعذّر الاتصال"))
+    }
+
     @Test fun detailTruncationDoesNotSplitEmojiAtLimit() {
         // 179 chars then an emoji: take(180) would keep only its high
         // surrogate, showing a corrupt character in the detail line.

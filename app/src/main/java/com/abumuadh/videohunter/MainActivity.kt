@@ -3470,6 +3470,14 @@ internal fun friendlyError(e: Exception): String {
         Regex("""http error (403|429)(?![0-9a-z])""").containsMatchIn(noUrls) ||
             "too many requests" in noUrls ->
             "رفضت المنصة الطلب أو حدّت عدد الطلبات مؤقتًا. انتظر قليلًا ثم حاول مجددًا لاحقًا."
+        // Before the network branch: yt-dlp wraps a full disk in
+        // "Unable to download … [Errno 28] No space left on device",
+        // and the save path throws the same IOException wording. The
+        // user must be told to free space, not to check the connection.
+        // Errno 28 counts only as an errno, never a bare 28 in an id.
+        "no space left" in noUrls || "enospc" in noUrls ||
+            Regex("""errno[^0-9a-z]{0,3}28(?![0-9])""").containsMatchIn(noUrls) ->
+            "التخزين ممتلئ، حرّر مساحة ثم حاول مجددًا."
         "unable to download" in noUrls || "network" in noUrls || "timed out" in noUrls ||
             "connection" in noUrls || "name resolution" in noUrls ->
             "تعذّر الاتصال بالمنصة. تحقق من الإنترنت وحاول مجددًا."
