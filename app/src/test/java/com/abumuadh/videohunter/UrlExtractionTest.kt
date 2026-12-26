@@ -172,4 +172,22 @@ class UrlExtractionTest {
         assertNull(extractUrlFromText("لا يوجد رابط هنا"))
         assertNull(extractUrlFromText(""))
     }
+
+    @Test fun sharedNonHttpLinkReachesValidation() {
+        // Regression (Konan 2900): sharing «شاهد هذا ftp://example.com/v»
+        // was swallowed silently — the field stayed empty with no
+        // message, while pasting the same text showed the https-only
+        // message. The shared link of any scheme now reaches the field
+        // so validateUrl refuses it specifically.
+        val shared = sharedUrlFromText("شاهد هذا ftp://example.com/v")
+        assertEquals("ftp://example.com/v", shared)
+        assertEquals("يقبل التطبيق روابط https فقط.", validateUrl(shared))
+        // https shares and link-less text behave exactly as before.
+        assertEquals(
+            "https://youtu.be/abc123",
+            sharedUrlFromText("شاهد هذا https://youtu.be/abc123"),
+        )
+        assertEquals("", sharedUrlFromText("لا يوجد رابط هنا"))
+        assertEquals("", sharedUrlFromText(""))
+    }
 }

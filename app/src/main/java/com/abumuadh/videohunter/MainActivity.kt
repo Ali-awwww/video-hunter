@@ -177,7 +177,7 @@ class MainActivity : ComponentActivity() {
             Intent.ACTION_VIEW -> intent.dataString
             else -> null
         } ?: return ""
-        return extractUrlFromText(text) ?: ""
+        return sharedUrlFromText(text)
     }
 }
 
@@ -1355,6 +1355,15 @@ internal fun extractAnySchemeUrl(text: String): String? {
         ')', ']', '}', '>',
     ).ifBlank { null }
 }
+
+/**
+ * What a share/view intent puts in the field. An http(s) link wins as
+ * before; with none, a link of any other scheme is passed through so
+ * [validateUrl] shows its specific https-only message instead of the
+ * share being swallowed silently. Text with no link at all stays empty.
+ */
+internal fun sharedUrlFromText(text: String): String =
+    extractUrlFromText(text) ?: extractAnySchemeUrl(text) ?: ""
 
 private const val LOCAL_URL_ERROR = "روابط الشبكة المحلية غير مدعومة."
 private const val REDIRECT_TIMEOUT_ERROR = "تعذّر التحقق من الرابط، حاول مجددًا."
