@@ -164,15 +164,32 @@ class DownloadViewModelTest {
         assertEquals(0, engine.fetchCount.get())
     }
 
+    /**
+     * Regression (Konan 2929): a scheme-less host
+     * (www.youtube.com/watch?v=x) or any non-link text in the field
+     * showed «الصق رابط الفيديو أولًا» although the field was filled.
+     * A filled field with no valid link now gets the invalid-link
+     * message; only a truly empty field keeps the paste-first one.
+     */
     @Test
-    fun textWithoutLinkKeepsEmptyMessage() {
+    fun filledFieldWithoutValidLinkGivesInvalidMessage() {
         val engine = BlockingEngine()
-        val vm = DownloadViewModel(SavedStateHandle())
-        vm.attachEngine(engine)
-        vm.url = "شاهد هذا الفيديو"
-        vm.start()
-        assertEquals(Phase.FAILED, vm.state.phase)
-        assertEquals("الصق رابط الفيديو أولًا.", vm.state.message)
+        for (input in listOf("www.youtube.com/watch?v=x", "youtube.com/watch?v=x", "شاهد هذا الفيديو")) {
+            val vm = DownloadViewModel(SavedStateHandle())
+            vm.attachEngine(engine)
+            vm.url = input
+            vm.start()
+            assertEquals(Phase.FAILED, vm.state.phase)
+            assertEquals("هذا الرابط غير صالح، تأكد منه وحاول مجددًا.", vm.state.message)
+        }
+        assertEquals(0, engine.fetchCount.get())
+
+        val empty = DownloadViewModel(SavedStateHandle())
+        empty.attachEngine(engine)
+        empty.url = "   "
+        empty.start()
+        assertEquals(Phase.FAILED, empty.state.phase)
+        assertEquals("الصق رابط الفيديو أولًا.", empty.state.message)
         assertEquals(0, engine.fetchCount.get())
     }
 

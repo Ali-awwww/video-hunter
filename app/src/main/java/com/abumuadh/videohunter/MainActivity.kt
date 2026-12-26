@@ -354,7 +354,12 @@ class DownloadViewModel(
         // of the https-only message.
         val clean = upgradeToHttps(extracted ?: extractAnySchemeUrl(raw) ?: "")
         if (extracted != null && clean != url) url = clean
-        val error = validateUrl(clean)
+        // A filled field with no extractable link (scheme-less host like
+        // www.youtube.com/…, or plain text) is an invalid link, not an
+        // empty field: «الصق رابط الفيديو أولًا» while text sits in the
+        // field reads as the app ignoring what the user typed.
+        val error = if (clean.isBlank() && raw.isNotBlank()) INVALID_URL_ERROR
+            else validateUrl(clean)
         if (error != null) {
             state = DownloadUiState(phase = Phase.FAILED, message = error)
         } else if (controller?.start(clean) == false) {
