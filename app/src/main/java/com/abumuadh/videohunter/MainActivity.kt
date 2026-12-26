@@ -392,6 +392,22 @@ class DownloadViewModel(
     fun dismissPendingSharedUrl() { pendingSharedUrl = null }
 
     /**
+     * «لصق من الحافظة» tapped. An empty or non-text clipboard used to do
+     * nothing at all, so the button looked broken (كونان 3015): show a
+     * clear Arabic message and leave the field exactly as it was. Text
+     * (a link, or text around it already extracted) fills the field as
+     * before.
+     */
+    fun onPasteFromClipboard(text: String?) {
+        if (state.busy) return
+        if (text.isNullOrBlank()) {
+            state = DownloadUiState(phase = Phase.FAILED, message = EMPTY_CLIPBOARD_MESSAGE)
+        } else {
+            url = text
+        }
+    }
+
+    /**
      * A library row was deleted. When it is the very file the DONE card
      * points at, the card must stop offering «شغّل الآن» and «حُفظ في…»
      * for a file that no longer exists; deleting any other row, or a
@@ -567,7 +583,7 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(
-                onClick = { pasteFromClipboard(context)?.let { viewModel.url = it } },
+                onClick = { viewModel.onPasteFromClipboard(pasteFromClipboard(context)) },
                 enabled = !state.busy,
                 shape = RoundedCornerShape(16.dp),
             ) { Text("لصق من الحافظة") }
@@ -1275,11 +1291,17 @@ private fun PlayerScreen(video: DownloadedVideo, onBack: () -> Unit) {
     }
 }
 
+internal const val EMPTY_CLIPBOARD_MESSAGE = "الحافظة فارغة، انسخ رابط الفيديو أولاً"
+
 private fun pasteFromClipboard(context: Context): String? {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
     val clip: ClipData = cm.primaryClip ?: return null
     if (clip.itemCount == 0) return null
-    val text = clip.getItemAt(0).coerceToText(context)?.toString()?.trim() ?: return null
+    val item = clip.getItemAt(0)
+    // A non-text clip (image, intent, uri) has no text/htmlText; its
+    // coerced uri string is not a video link, so treat it as empty.
+    if (item.text == null && item.htmlText == null) return null
+    val text = item.coerceToText(context)?.toString()?.trim() ?: return null
     return extractUrlFromText(text) ?: text.ifBlank { null }
 }
 
