@@ -123,6 +123,13 @@ data class DownloadUiState(
     val savedTo: String? = null,
     val savedUri: String? = null,
     val qualityOptions: List<QualityOption> = emptyList(),
+    /**
+     * Transient side message (e.g. empty clipboard) shown alongside the
+     * card, never instead of it: replacing the whole state for it wiped
+     * a DONE card's savedUri/savedTo/title and its «شغّل الآن» button
+     * (كونان 3017).
+     */
+    val notice: String? = null,
 ) {
     val busy: Boolean get() = phase in setOf(Phase.PREPARING, Phase.FETCHING_INFO, Phase.CHOOSING_QUALITY, Phase.DOWNLOADING, Phase.SAVING)
 }
@@ -266,7 +273,9 @@ class DownloadViewModel(
             savedStateHandle[KEY_URL] = value
         }
     var state by mutableStateOf(DownloadUiState())
-        private set
+        // internal set: test seam, like attachEngine, so a test can put
+        // the screen in DONE and then exercise paste over it.
+        internal set
     /** Link shared while busy; promoted to [url] when the operation ends. */
     private val pendingState =
         mutableStateOf(savedStateHandle.get<String>(KEY_PENDING_URL))
@@ -394,16 +403,20 @@ class DownloadViewModel(
     /**
      * «لصق من الحافظة» tapped. An empty or non-text clipboard used to do
      * nothing at all, so the button looked broken (كونان 3015): show a
-     * clear Arabic message and leave the field exactly as it was. Text
-     * (a link, or text around it already extracted) fills the field as
-     * before.
+     * clear Arabic message and leave the field exactly as it was. The
+     * message rides in [DownloadUiState.notice] beside the current card
+     * instead of replacing the whole state, which after a successful
+     * download wiped the DONE card and its «شغّل الآن» button
+     * (كونان 3017). Text (a link, or text around it already extracted)
+     * fills the field as before and clears any stale notice.
      */
     fun onPasteFromClipboard(text: String?) {
         if (state.busy) return
         if (text.isNullOrBlank()) {
-            state = DownloadUiState(phase = Phase.FAILED, message = EMPTY_CLIPBOARD_MESSAGE)
+            state = state.copy(notice = EMPTY_CLIPBOARD_MESSAGE)
         } else {
             url = text
+            if (state.notice != null) state = state.copy(notice = null)
         }
     }
 
@@ -616,7 +629,7 @@ private fun HomeScreen(viewModel: DownloadViewModel) {
                 colors = ButtonDefaults.buttonColors(containerColor = Emerald, contentColor = Color(0xFF04241B)),
             ) { Text("تنزيل", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
         }
-        if (state.phase != Phase.IDLE) {
+        if (state.phase != Phase.IDLE || state.notice != null) {
             Spacer(Modifier.height(20.dp))
             StatusCard(
                 state,
@@ -860,6 +873,10 @@ private fun StatusCard(
                 Phase.FAILED -> Text(state.message ?: "فشل التنزيل.", color = Color(0xFFFF7A7A), modifier = Modifier.liveRegionPolite())
                 Phase.CANCELLED -> Text(state.message ?: "أُلغي التنزيل.", color = Color(0xFFFFC46B), modifier = Modifier.liveRegionPolite())
                 Phase.IDLE -> Unit
+            }
+            state.notice?.let {
+                if (state.phase != Phase.IDLE) Spacer(Modifier.height(6.dp))
+                Text(it, color = Color(0xFFFFC46B), modifier = Modifier.liveRegionPolite())
             }
             state.savedTo?.let {
                 Spacer(Modifier.height(6.dp))

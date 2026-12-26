@@ -30,9 +30,11 @@ class StatusCardLiveRegionTest {
             ),
         )
         // Quality choice, preparing, fetching, downloading stage,
-        // saving, done, failed, cancelled: eight announced texts.
+        // saving, done, failed, cancelled, and the side notice
+        // (كونان 3017, e.g. empty clipboard beside the DONE card):
+        // nine announced texts.
         assertEquals(
-            8,
+            9,
             card.split("Modifier.liveRegionPolite()").size - 1,
         )
         for (phase in listOf(
