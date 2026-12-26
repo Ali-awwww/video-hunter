@@ -407,4 +407,35 @@ class QualityOptionsTest {
         assertEquals(1, alone.expectedFiles)
         assertTrue(alone.detail, alone.detail.contains("نحو 8 ميغابايت"))
     }
+
+    @Test
+    fun hugeOrNonFiniteFpsDoesNotCrashQualityOptions() {
+        // Regression (Konan 2915): fps=1e999 in platform JSON parses to
+        // Infinity; roundToInt() threw before the quality chooser and
+        // outside runDownload's try, crashing the app. Sanitized to 0 at
+        // parse time, and buildQualityOptions itself must not throw for
+        // a hand-built huge/Infinity fps either.
+        val meta = parseInfoJson(
+            """{"title":"T","formats":[
+              {"height":720,"width":1280,"fps":1e999,"vcodec":"avc1","acodec":"mp4a","filesize":20000000,"ext":"mp4"},
+              {"height":360,"width":640,"fps":1e20,"vcodec":"avc1","acodec":"mp4a","filesize":8000000,"ext":"mp4"}
+            ]}""",
+        )
+        assertEquals(listOf(0.0, 0.0), meta?.formats?.map { it.fps })
+        val options = buildQualityOptions(meta)
+        assertTrue(options.map { it.label }.containsAll(listOf("720p", "360p")))
+        assertTrue(options.none { "إطار/ثانية" in it.detail })
+
+        val direct = buildQualityOptions(
+            VideoMeta(
+                "t", "p", 60,
+                listOf(
+                    FormatInfo(height = 720, width = 1280, fps = Double.POSITIVE_INFINITY, sizeBytes = 20_000_000, hasVideo = true, hasAudio = true, ext = "mp4"),
+                    FormatInfo(height = 360, width = 640, fps = 1e20, sizeBytes = 8_000_000, hasVideo = true, hasAudio = true, ext = "mp4"),
+                ),
+            ),
+        )
+        assertTrue(direct.map { it.label }.containsAll(listOf("720p", "360p")))
+        assertTrue(direct.none { "إطار/ثانية" in it.detail })
+    }
 }

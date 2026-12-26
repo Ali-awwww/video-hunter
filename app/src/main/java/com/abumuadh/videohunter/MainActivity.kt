@@ -1762,7 +1762,11 @@ fun parseInfoJson(json: String): VideoMeta? = runCatching {
         FormatInfo(
             height = f.path("height").asInt(0),
             width = f.path("width").asInt(0),
-            fps = f.path("fps").asDouble(0.0),
+            // Platform data can carry fps=1e999 (Infinity) or absurd
+            // magnitudes; roundToInt() on those threw before the quality
+            // chooser. Only a finite, plausible frame rate survives.
+            fps = f.path("fps").asDouble(0.0)
+                .takeIf { it.isFinite() && it in 0.0..1000.0 } ?: 0.0,
             sizeBytes = f.path("filesize").asLong(0).takeIf { it > 0 }
                 ?: f.path("filesize_approx").asLong(0),
             hasVideo = !vcodec.isNullOrBlank() && vcodec != "none",
@@ -1967,7 +1971,7 @@ fun buildQualityOptions(meta: VideoMeta?): List<QualityOption> {
                 if (best.width > 0) "${best.width}×$height" else null,
                 // Round, never truncate: yt-dlp's common 59.94/119.88
                 // must read 60/120 إطار/ثانية, not 59/119.
-                if (best.fps >= 50) "${best.fps.roundToInt()} إطار/ثانية" else null,
+                if (best.fps in 50.0..1000.0) "${best.fps.roundToInt()} إطار/ثانية" else null,
                 if (silentSource) "بلا صوت" else null,
                 formatSize(size)?.let { "نحو $it" },
             ).joinToString(" • ").ifBlank { "جودة ${shortSide}p" }
