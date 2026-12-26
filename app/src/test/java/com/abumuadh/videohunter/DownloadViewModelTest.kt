@@ -442,17 +442,41 @@ class DownloadViewModelTest {
         }
     }
 
+    /**
+     * Regression (كونان المراجع 3027): a successful fallback save used to
+     * move with REPLACE_EXISTING over a same-name destination, silently
+     * erasing the previous download. Like MediaStore it must keep both:
+     * the new copy lands as «video (1).mp4» (then «video (2).mp4»), each
+     * file keeping its own content.
+     */
     @Test
-    fun fallbackSaveReplacesPreviousOnlyAfterCompleteCopy() {
+    fun fallbackSaveKeepsBothSameNameDownloads() {
         val dir = Files.createTempDirectory("fallback-ok").toFile()
         val srcDir = Files.createTempDirectory("fallback-src-ok").toFile()
         try {
-            File(dir, "video.mp4").writeText("old-video")
-            val source = File(srcDir, "video.mp4").apply { writeText("new-video") }
-            val dest = saveFallbackCopy(source, dir) { false }
-            assertEquals("video.mp4", dest.name)
-            assertEquals("new-video", dest.readText())
-            assertEquals(listOf("video.mp4"), dir.list()?.sorted())
+            val first = File(srcDir, "video.mp4").apply { writeText("first-video") }
+            val dest1 = saveFallbackCopy(first, dir) { false }
+            assertEquals("video.mp4", dest1.name)
+            assertEquals("first-video", dest1.readText())
+
+            first.writeText("second-video")
+            val dest2 = saveFallbackCopy(first, dir) { false }
+            assertEquals("video (1).mp4", dest2.name)
+            assertEquals("second-video", dest2.readText())
+            assertEquals(
+                "previous download survives a same-name save",
+                "first-video",
+                File(dir, "video.mp4").readText(),
+            )
+
+            first.writeText("third-video")
+            val dest3 = saveFallbackCopy(first, dir) { false }
+            assertEquals("video (2).mp4", dest3.name)
+            assertEquals("third-video", dest3.readText())
+            assertEquals(
+                listOf("video (1).mp4", "video (2).mp4", "video.mp4"),
+                dir.list()?.sorted(),
+            )
         } finally {
             dir.deleteRecursively()
             srcDir.deleteRecursively()

@@ -3002,8 +3002,10 @@ internal fun copyWithCancel(
 /**
  * Fallback save into [dir] without ever destroying a previous download of
  * the same name: copy to a unique temp file in the same directory first,
- * then move it over the destination atomically. On cancel/failure only
- * the temp file is deleted, so the previous file survives untouched.
+ * then move it atomically to a free destination — on a name clash the new
+ * file gets a unique «name (1).ext» name, exactly like MediaStore, so
+ * both downloads survive. On cancel/failure only the temp file is
+ * deleted, so the previous file survives untouched.
  */
 internal fun saveFallbackCopy(
     source: File,
@@ -3011,22 +3013,39 @@ internal fun saveFallbackCopy(
     isCancelled: () -> Boolean,
 ): File {
     dir.mkdirs()
-    val dest = File(dir, source.name)
     val temp = File.createTempFile(".${source.name}.", ".part", dir)
     try {
         temp.outputStream().use { out ->
             source.inputStream().use { copyWithCancel(it, out, isCancelled) }
         }
         if (isCancelled()) throw SaveCancelledException()
-        try {
-            Files.move(
-                temp.toPath(),
-                dest.toPath(),
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-        } catch (e: AtomicMoveNotSupportedException) {
-            if (!temp.renameTo(dest)) {
+        var suffix = 0
+        while (true) {
+            val dest = uniqueFallbackDest(dir, source.name, suffix)
+            if (dest.exists()) {
+                suffix++
+                continue
+            }
+            try {
+                // No REPLACE_EXISTING: if the destination appeared after
+                // the check above, the move fails and the next free
+                // «name (n)» is tried instead of overwriting it.
+                Files.move(temp.toPath(), dest.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                return dest
+            } catch (e: java.nio.file.FileAlreadyExistsException) {
+                suffix++
+            } catch (e: AtomicMoveNotSupportedException) {
+                // renameTo overwrites silently on POSIX, so only use it
+                // while the destination is still free.
+                if (dest.exists()) {
+                    suffix++
+                    continue
+                }
+                if (temp.renameTo(dest)) return dest
+                if (dest.exists()) {
+                    suffix++
+                    continue
+                }
                 throw IOException("تعذّر نقل الملف المحفوظ إلى ${dest.name}")
             }
         }
@@ -3034,7 +3053,18 @@ internal fun saveFallbackCopy(
         runCatching { temp.delete() }
         throw e
     }
-    return dest
+}
+
+/** Destination for fallback save: [name] itself, or «base (n).ext» for n≥1. */
+internal fun uniqueFallbackDest(dir: File, name: String, suffix: Int): File {
+    if (suffix == 0) return File(dir, name)
+    val base = name.substringBeforeLast('.', name)
+    val ext = name.substringAfterLast('.', "")
+    return if (base.isEmpty() || ext.isEmpty()) {
+        File(dir, "$name ($suffix)")
+    } else {
+        File(dir, "$base ($suffix).$ext")
+    }
 }
 
 /**
@@ -3423,8 +3453,10 @@ class DownloadController(
             context!!.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context!!.filesDir,
             "صائد الفيديو",
         ).apply { mkdirs() }
-        // Temp file + atomic move: a same-name previous download is only
-        // replaced after the new copy completes, never truncated up front.
+        // Temp file + atomic move to a free name: a same-name previous
+        // download is never overwritten — the new copy lands as
+        // «name (1).ext» like MediaStore, and cancel/failure deletes
+        // only the temp file.
         val dest = saveFallbackCopy(file, dir) { cancelled }
         return SavedDownload("حُفظ في مجلد التطبيق: ${dest.absolutePath}", Uri.fromFile(dest).toString()) { dest.delete() }
     }
